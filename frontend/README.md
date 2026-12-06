@@ -45,7 +45,7 @@ frontend/
 1. **Landing Page** (`/`) — Platform overview, response architecture, and entry points
 2. **Registration Page** (`/register`) — Account creation with 12–128 char password validation
 3. **Login Page** (`/login`) — Secure authentication with session restoration
-4. **Email Verification Page** (`/verify-email`) — Live `email_verified` status check and provisional token verification
+4. **Email Verification Page** (`/verify-email`) — Live `email_verified` status check and authenticated one-time token verification
 5. **Main Dashboard** (`/dashboard`) — Protection status, permissions, trusted contacts, recent emergencies, and notification delivery status
 6. **Protection Mode** (`/protection`) — Interactive arming/disarming, explicit microphone/location permission requests, honest Android/AI connectivity indicators, and one-click **Stop Protection**
 7. **Emergency Alert Screen** (`/emergency`, `/emergency/:eventId`) — Active alert telemetry, risk level, live WebSocket updates, notification delivery status, contact acknowledgment, resolution/cancellation, and optional confirmed Manual SOS

@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #07080a;
+  --color-charcoal-950: #0c0e12;
+  --color-charcoal-900: #111318;
+  --color-charcoal-850: #171a21;
+  --color-charcoal-800: #1d212a;
+  --color-signal-red: #ef4444;
+  --color-signal-crimson: #b91c1c;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #07080a;
+    color: #f4f4f5;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+    overflow-x: hidden;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0b0d11;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #232833;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #333a49;
+  }
+}
+
+.glass-panel {
+  background: linear-gradient(180deg, rgba(23, 26, 33, 0.78) 0%, rgba(14, 16, 21, 0.86) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.glass-panel-subtle {
+  background: rgba(17, 19, 24, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.glass-alert {
+  background: linear-gradient(180deg, rgba(45, 12, 16, 0.72) 0%, rgba(18, 12, 14, 0.88) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  box-shadow: 0 24px 60px rgba(127, 29, 29, 0.25), inset 0 1px 0 rgba(248, 113, 113, 0.14);
+}
+
+.ambient-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Dark Leaflet overrides */
+.leaflet-container {
+  background-color: #090b0f;
+  font-family: var(--font-sans);
+}
+
+.leaflet-control-attribution {
+  background: rgba(11, 13, 17, 0.82) !important;
+  color: rgba(161, 161, 170, 0.8) !important;
+  border-top-left-radius: 8px;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: rgba(212, 212, 216, 0.9) !important;
+}
+
+.leaflet-bar a {
+  background-color: #14171f !important;
+  color: #f4f4f5 !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.leaflet-bar a:hover {
+  background-color: #1f2430 !important;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #14171f !important;
+  color: #f4f4f5 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}

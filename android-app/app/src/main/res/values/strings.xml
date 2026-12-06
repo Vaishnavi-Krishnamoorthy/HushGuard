@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">HushGuard</string>
+    <string name="monitoring_channel_name">Protection monitoring</string>
+    <string name="monitoring_channel_description">Visible status while microphone monitoring is active</string>
+    <string name="emergency_channel_name">Emergency verification</string>
+    <string name="emergency_channel_description">Quiet confirmation before sending an emergency alert</string>
+</resources>

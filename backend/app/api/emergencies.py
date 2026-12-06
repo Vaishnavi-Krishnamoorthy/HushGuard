@@ -18,6 +18,7 @@ from app.core.security import decode_token
 from app.core.time import as_utc, utc_now
 from app.models import (
     EmergencyEvent,
+    ConsentRecord,
     GPSLocation,
     LocationSharingSession,
     Notification,
@@ -184,6 +185,16 @@ def create_emergency(
         consent = latest_consent(db, owner.id, "LIVE_LOCATION")
         if consent is None or not consent.granted:
             raise _problem("CONSENT_REQUIRED", "LIVE_LOCATION consent is required to store event coordinates.", 403)
+        if payload.consent_record_id is not None:
+            selected_consent = db.get(ConsentRecord, str(payload.consent_record_id))
+            if (
+                selected_consent is None
+                or selected_consent.user_id != owner.id
+                or selected_consent.consent_type != "LIVE_LOCATION"
+                or not selected_consent.granted
+                or selected_consent.id != consent.id
+            ):
+                raise _problem("CONSENT_REQUIRED", "consent_record_id must identify the current LIVE_LOCATION grant.", 403)
         _check_timestamp(payload.location.recorded_at)
 
     event = EmergencyEvent(

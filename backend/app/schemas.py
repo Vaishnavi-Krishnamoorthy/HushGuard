@@ -3,7 +3,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -27,6 +27,20 @@ class RefreshIn(StrictModel):
 
 class LogoutIn(RefreshIn):
     pass
+
+
+class EmailVerificationIn(StrictModel):
+    token: str = Field(min_length=32, max_length=256)
+
+
+class EmailVerificationOut(StrictModel):
+    verified: bool
+    message: str = Field(min_length=1, max_length=120)
+
+
+class VerificationEmailSentOut(StrictModel):
+    status: Literal["sent"]
+    message: str = Field(min_length=1, max_length=120)
 
 
 class DeleteAccountIn(StrictModel):
@@ -116,6 +130,13 @@ class EmergencyCreateIn(StrictModel):
     occurred_at: datetime
     detection: DetectionIn
     location: CoordinateIn | None = None
+    consent_record_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def consent_record_requires_location(self):
+        if self.consent_record_id is not None and self.location is None:
+            raise ValueError("consent_record_id may only be provided with location.")
+        return self
 
     @field_validator("occurred_at")
     @classmethod
@@ -185,7 +206,33 @@ class ConsentIn(StrictModel):
 
 class WebSocketTicketIn(StrictModel):
     scope: Literal["emergency", "location", "notifications"]
-    resource_id: UUID
+    resource_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def require_scoped_resource(self):
+        if self.scope in {"emergency", "location"} and self.resource_id is None:
+            raise ValueError("resource_id is required for emergency and location scopes.")
+        return self
+
+
+class LocationPointOut(StrictModel):
+    id: UUID
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=10000)
+    recorded_at: datetime
+    maps_url: AnyHttpUrl
+
+    @field_validator("recorded_at")
+    @classmethod
+    def response_timestamp_requires_timezone(cls, value: datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("recorded_at must include a UTC offset.")
+        return value
+
+
+class LocationCurrentMissingOut(StrictModel):
+    location: None = None
 
 
 class VerificationChallengeIn(StrictModel):

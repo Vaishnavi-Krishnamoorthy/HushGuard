@@ -53,11 +53,12 @@ def update_privacy_settings(payload: PrivacySettingsIn, request: Request, user: 
         if new_expiry <= now:
             evidence_to_delete.append(evidence.storage_key)
             db.delete(evidence)
-    location_cutoff = now - timedelta(days=payload.location_history_retention_days)
-    db.query(GPSLocation).filter(
-        GPSLocation.owner_id == user.id,
-        GPSLocation.recorded_at < location_cutoff,
-    ).delete(synchronize_session=False)
+    location_query = db.query(GPSLocation).filter(GPSLocation.owner_id == user.id)
+    if payload.location_history_retention_days == 0:
+        location_query.delete(synchronize_session=False)
+    else:
+        location_cutoff = now - timedelta(days=payload.location_history_retention_days)
+        location_query.filter(GPSLocation.recorded_at < location_cutoff).delete(synchronize_session=False)
     audit(
         db,
         "privacy.settings.update",

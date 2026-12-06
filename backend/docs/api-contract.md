@@ -94,12 +94,28 @@ Emails are normalized and at most 254 characters. Passwords are 12–128 charact
 - **Validation:** None.
 - **Errors/statuses:** 401.
 
+### POST /api/v1/auth/verify-email
+- **Purpose:** Verify the authenticated user's email with a one-time token delivered by email.
+- **Authentication:** User bearer token for the same account that requested the email.
+- **Request JSON:** {"token":"high-entropy-token-from-email"}
+- **Response 200:** {"verified":true,"message":"Email verified."}; an already-verified account returns `verified: true` with an explanatory message.
+- **Validation/security:** Tokens are generated from 32 random bytes, stored only as SHA-256 hashes, expire after 30 minutes, and are consumed atomically on use. A token is bound to its requesting user and cannot be reused. The raw token is never returned by the API.
+- **Errors/statuses:** 401 for missing/expired authentication; 400 INVALID_VERIFICATION_TOKEN; 409 VERIFICATION_TOKEN_USED; 410 EMAIL_VERIFICATION_EXPIRED; 422; 429.
+
+### POST /api/v1/auth/resend-verification
+- **Purpose:** Request a verification email for the authenticated user's unverified account.
+- **Authentication:** User bearer token.
+- **Request:** No body.
+- **Response 202:** {"status":"sent","message":"Verification email sent."} only after SMTP accepts the message. The API response never contains the token.
+- **Validation/security:** SMTP must be configured. Previous unused tokens are invalidated when a new token is issued. Requests have an account cooldown of 60 seconds and an IP rate limit of three per minute. Delivery failures return an error instead of a success response.
+- **Errors/statuses:** 401, 409 EMAIL_ALREADY_VERIFIED, 429 RATE_LIMITED, 503 PROVIDER_UNCONFIGURED or EMAIL_DELIVERY_FAILED.
+
 ### POST /api/v1/auth/ws-ticket
 - **Purpose:** Issue a one-use WebSocket credential without putting a JWT in a URL.
 - **Authentication:** User bearer token.
-- **Request JSON:** {"scope":"emergency","resource_id":"uuid"}; scope is emergency, location, or notifications.
+- **Request JSON:** {"scope":"emergency","resource_id":"uuid"}; scope is emergency, location, or notifications. Notifications may omit `resource_id`; emergency and location require it.
 - **Response 201:** {"ticket":"single-use-secret","expires_at":"2026-12-06T10:31:00Z"}
-- **Validation:** Resource must be accessible for the selected scope. Ticket expires in 60 seconds and is consumed by one connection.
+- **Validation:** Emergency/location resources must be accessible for the selected scope. Notification tickets bind their resource to the authenticated user's ID; a supplied ID must match that identity. Ticket expires in 60 seconds and is consumed by one connection.
 - **Errors/statuses:** 401, 403, 404, 422, 429.
 
 ## User profile
@@ -192,9 +208,9 @@ Emergency shape:
 ### POST /api/v1/emergencies
 - **Purpose:** Ingest and persist a detection-backed emergency.
 - **Authentication:** User bearer token for mobile source; configured `AI_ENGINE_TOKEN` bearer credential for ai_engine ingestion (write-only event scope).
-- **Request JSON:** {"source":"ai_engine","source_event_id":"uuid","subject_user_id":"uuid","occurred_at":"2026-12-06T10:30:00Z","detection":{"timestamp":"2026-12-06T10:30:00Z","classification":"screaming","confidence":0.91,"risk_score":0.87,"risk_level":"HIGH","events":["screaming"],"model_version":"1.0.0"},"location":{"latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z"}}
+- **Request JSON:** {"source":"ai_engine","source_event_id":"uuid","subject_user_id":"uuid","occurred_at":"2026-12-06T10:30:00Z","detection":{"timestamp":"2026-12-06T10:30:00Z","classification":"screaming","confidence":0.91,"risk_score":0.87,"risk_level":"HIGH","events":["screaming"],"model_version":"1.0.0"},"location":{"latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z"},"consent_record_id":"uuid"}
 - **Response 201:** Emergency shape above. Notification summary reflects persisted queue outcomes only.
-- **Validation:** Idempotency-Key header required, 1–128 safe ASCII characters; source_event_id UUID; subject_user_id required only for AI service and forbidden for users; timestamps follow shared rules; classification 1–80; confidence/risk_score 0..1; risk_level enum; events array 1–20 strings of 1–80 characters; model_version 1–64. Location is optional and range-checked; including coordinates requires current LIVE_LOCATION consent. Audio evidence uses the separate upload endpoint.
+- **Validation:** Idempotency-Key header required, 1–128 safe ASCII characters; source_event_id UUID; subject_user_id required only for AI service and forbidden for users; timestamps follow shared rules; classification 1–80; confidence/risk_score 0..1; risk_level enum; events array 1–20 strings of 1–80 characters; model_version 1–64. Location is optional and range-checked; including coordinates requires current LIVE_LOCATION consent. Optional `consent_record_id` is a UUID that must identify that owner's current granted LIVE_LOCATION consent and may only be sent with `location`; if omitted, the backend checks the latest consent. Unknown fields remain rejected. Audio evidence uses the separate upload endpoint.
 - **Errors/statuses:** 200 with existing event for exact replay; 401, 403, 409 DUPLICATE_EVENT for conflicting replay, 422, 429, 503 for storage unavailable.
 
 ### GET /api/v1/emergencies
@@ -253,7 +269,7 @@ Location is private by default. Coordinates are visible to the owner and, only d
 - **Purpose:** Read latest location.
 - **Authentication:** User bearer token; or matching scoped contact token with active share and event_id.
 - **Request:** Optional event_id query (required for contact).
-- **Response 200:** Location shape above, or {"location":null} when none exists.
+- **Response 200:** An unwrapped LocationPoint when one exists, for example {"id":"uuid","latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z","maps_url":"https://www.google.com/maps?q=37.7749,-122.4194"}; {"location":null} when none exists.
 - **Validation:** event_id is UUID when supplied.
 - **Errors/statuses:** 401, 403, 404.
 

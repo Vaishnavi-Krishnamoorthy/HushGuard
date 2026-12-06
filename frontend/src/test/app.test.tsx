@@ -95,6 +95,50 @@ describe('HushGuard public & protected routing', () => {
     ).toBeInTheDocument()
   })
 
+  it('preserves an email verification token through sign-in and verifies it', async () => {
+    const unverifiedUser = {
+      id: 'user-verify',
+      email: 'sam@example.com',
+      email_verified: false,
+      display_name: 'Sam',
+      created_at: '2026-12-06T10:00:00Z',
+    }
+    const loginSpy = vi.spyOn(authService, 'login').mockResolvedValue({
+      access_token: 'access-token',
+      refresh_token: 'refresh-token',
+      token_type: 'Bearer',
+      expires_in: 900,
+      user: unverifiedUser,
+    })
+    const verifySpy = vi.spyOn(authService, 'verifyEmail').mockResolvedValue({
+      verified: true,
+      message: 'Email verified.',
+    })
+    vi.spyOn(authService, 'getMe').mockResolvedValue({ ...unverifiedUser, email_verified: true })
+
+    const { userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    renderAtRoute('/verify-email?token=one-time-verification-token')
+
+    await user.click(await screen.findByRole('link', { name: /Sign In to Verify/i }))
+    await user.type(screen.getByLabelText(/Email Address/i), 'sam@example.com')
+    await user.type(screen.getByLabelText(/Password/i), 'a-strong-unique-passphrase')
+    await user.click(screen.getByRole('button', { name: /Sign In/i }))
+
+    const verifyButton = await screen.findByRole('button', { name: /Verify Token/i })
+    expect(screen.getByLabelText(/Verification Token/i)).toHaveValue(
+      'one-time-verification-token',
+    )
+    await user.click(verifyButton)
+
+    expect(loginSpy).toHaveBeenCalledWith({
+      email: 'sam@example.com',
+      password: 'a-strong-unique-passphrase',
+    })
+    expect(verifySpy).toHaveBeenCalledWith('one-time-verification-token')
+    expect(await screen.findByText(/Your email address is verified/i)).toBeInTheDocument()
+  })
+
   it('redirects unauthenticated users away from private routes to /login', async () => {
     renderAtRoute('/dashboard')
     expect(await screen.findByText(/Sign In to HushGuard/i)).toBeInTheDocument()

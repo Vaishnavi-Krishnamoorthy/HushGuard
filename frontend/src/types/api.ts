@@ -1,6 +1,6 @@
 /**
  * HushGuard Frontend TypeScript Contracts
- * Aligned with backend/docs/api-contract.md (v1.0)
+ * Aligned with backend/docs/api-contract.md on main.
  * Note: JSON property names from the API use snake_case.
  */
 
@@ -322,9 +322,14 @@ export interface SystemStatusResponse {
 
 export type PermissionStatusState = 'granted' | 'denied' | 'prompt' | 'unsupported' | 'unknown'
 
-export interface ProvisionalVerificationResponse {
+export interface EmailVerificationResponse {
   verified: boolean
-  message?: string
+  message: string
+}
+
+export interface VerificationEmailSentResponse {
+  status: 'sent'
+  message: string
 }
 
 export type WsServerMessage =

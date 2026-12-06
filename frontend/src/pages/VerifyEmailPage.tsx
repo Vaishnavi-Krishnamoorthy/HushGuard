@@ -6,10 +6,10 @@ import { GlassCard } from '../components/common/GlassCard'
 import { StatusBadge } from '../components/common/StatusBadge'
 import { useAuth } from '../hooks/useAuth'
 import { authService } from '../services/authService'
-import { extractApiError, formatErrorMessage } from '../utils/errors'
+import { formatErrorMessage } from '../utils/errors'
 
 export function VerifyEmailPage() {
-  const { user, isAuthenticated, refreshUser } = useAuth()
+  const { user, isAuthenticated, isInitializing, refreshUser } = useAuth()
   const [searchParams] = useSearchParams()
   const [token, setToken] = useState(searchParams.get('token') ?? '')
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
@@ -34,6 +34,10 @@ export function VerifyEmailPage() {
       setError('Enter the verification token sent to your email.')
       return
     }
+    if (!isAuthenticated) {
+      setError('Sign in to the HushGuard account that requested this verification email.')
+      return
+    }
 
     setVerifying(true)
     try {
@@ -46,35 +50,25 @@ export function VerifyEmailPage() {
             : 'Verification request processed. Check your account status below.'),
       )
     } catch (err) {
-      const parsed = extractApiError(err)
-      if (parsed.status === 404 || parsed.status === 501) {
-        setError(
-          'The backend server does not yet expose /api/v1/auth/verify-email (awaiting backend verification route).',
-        )
-      } else {
-        setError(formatErrorMessage(err))
-      }
+      setError(formatErrorMessage(err))
     } finally {
       setVerifying(false)
     }
   }
 
   async function handleResend() {
+    if (!isAuthenticated) {
+      setError('Sign in to the HushGuard account that requested this verification email.')
+      return
+    }
     setError(null)
     setStatusMessage(null)
     setResending(true)
     try {
       const res = await authService.resendVerificationEmail()
-      setStatusMessage(res.message || 'Verification email requested if provider is configured.')
+      setStatusMessage(res.message || 'Verification email sent.')
     } catch (err) {
-      const parsed = extractApiError(err)
-      if (parsed.status === 404 || parsed.status === 501) {
-        setError(
-          'Email resend endpoint (/api/v1/auth/resend-verification) is not active on this backend version yet.',
-        )
-      } else {
-        setError(formatErrorMessage(err))
-      }
+      setError(formatErrorMessage(err))
     } finally {
       setResending(false)
     }
@@ -136,6 +130,13 @@ export function VerifyEmailPage() {
               </div>
             ) : null}
 
+            {!isAuthenticated ? (
+              <p className="rounded-xl border border-amber-500/25 bg-amber-950/20 px-4 py-3 text-xs text-amber-100/90">
+                Sign in to the HushGuard account that requested this verification email. Your
+                verification token will be kept while you sign in.
+              </p>
+            ) : null}
+
             <form onSubmit={(e) => void handleVerifyToken(e)} className="space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="verify-token" className="block text-xs font-medium text-zinc-300">
@@ -154,7 +155,7 @@ export function VerifyEmailPage() {
               <div className="flex flex-wrap gap-2.5">
                 <button
                   type="submit"
-                  disabled={verifying}
+                  disabled={verifying || isInitializing || !isAuthenticated}
                   className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-500 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {verifying ? 'Verifying...' : 'Verify Token'}
@@ -195,8 +196,16 @@ export function VerifyEmailPage() {
               </div>
             ) : (
               <div className="pt-2 border-t border-white/[0.08] text-center">
-                <Link to="/login" className="text-xs font-medium text-zinc-300 hover:text-white">
-                  Back to Sign In
+                <Link
+                  to="/login"
+                  state={{
+                    from: token.trim()
+                      ? `/verify-email?token=${encodeURIComponent(token.trim())}`
+                      : '/verify-email',
+                  }}
+                  className="text-xs font-medium text-zinc-300 hover:text-white"
+                >
+                  Sign In to Verify
                 </Link>
               </div>
             )}

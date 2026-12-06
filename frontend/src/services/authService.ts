@@ -1,9 +1,10 @@
 import type {
   AuthTokenResponse,
   LoginRequest,
-  ProvisionalVerificationResponse,
+  EmailVerificationResponse,
   RegisterRequest,
   User,
+  VerificationEmailSentResponse,
   WsTicketRequest,
   WsTicketResponse,
 } from '../types/api'
@@ -43,21 +44,16 @@ export const authService = {
     return data
   },
 
-  /**
-   * Provisional email verification endpoints:
-   * backend/docs/api-contract.md v1.0 exposes `email_verified` on User,
-   * while dedicated verification endpoints await backend v1.1 publication.
-   */
-  async verifyEmail(token: string): Promise<ProvisionalVerificationResponse> {
-    const { data } = await apiClient.post<ProvisionalVerificationResponse>(
+  async verifyEmail(token: string): Promise<EmailVerificationResponse> {
+    const { data } = await apiClient.post<EmailVerificationResponse>(
       '/api/v1/auth/verify-email',
       { token },
     )
     return data
   },
 
-  async resendVerificationEmail(): Promise<{ status?: string; message?: string }> {
-    const { data } = await apiClient.post<{ status?: string; message?: string }>(
+  async resendVerificationEmail(): Promise<VerificationEmailSentResponse> {
+    const { data } = await apiClient.post<VerificationEmailSentResponse>(
       '/api/v1/auth/resend-verification',
     )
     return data

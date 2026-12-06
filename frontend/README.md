@@ -57,13 +57,16 @@ frontend/
 
 ## Backend Integration
 
-This frontend is aligned with `backend/docs/api-contract.md` (v1.0) on `feature/backend-infrastructure`:
+This frontend is aligned with the backend API contract in `backend/docs/api-contract.md` on `main`:
 
 - Base URL configured via `VITE_API_BASE_URL` (no trailing slash).
 - Access tokens are kept strictly in memory; refresh tokens rotate automatically via `POST /api/v1/auth/refresh`.
 - Passwords are **never** persisted to `localStorage` or `sessionStorage`.
 - WebSocket channels (`/api/v1/ws/emergencies/{event_id}`, `/api/v1/ws/location/{session_id}`, `/api/v1/ws/notifications`) authenticate using single-use tickets from `POST /api/v1/auth/ws-ticket` via WebSocket subprotocols (`hushguard.v1`, `ticket.<secret>`).
-- Email verification (`POST /api/v1/auth/verify-email` and `POST /api/v1/auth/resend-verification`) uses a provisional interface until dedicated verification routes are added to the backend API contract.
+- Email verification (`POST /api/v1/auth/verify-email` and `POST /api/v1/auth/resend-verification`) requires the signed-in account that requested the message. Verification tokens remain in the email and are preserved through sign-in redirects; the API does not return tokens. Resend requests report success only after email delivery is accepted.
+- `GET /api/v1/location/current` returns an unwrapped location point when one exists and `{ "location": null }` when none exists.
+- Notification WebSocket tickets derive their resource ID from the authenticated user; the client omits `resource_id` for the notifications scope. Emergency/location tickets continue to include their resource ID.
+- Emergency requests may include `consent_record_id` when location is included; the backend validates that it is the caller's current LIVE_LOCATION consent.
 
 ## Local Setup & Execution
 

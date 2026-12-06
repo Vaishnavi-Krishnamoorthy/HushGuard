@@ -145,7 +145,7 @@ Contacts are verified out of band before receiving SMS or push alerts. These CRU
 - **Authentication:** User bearer token.
 - **Request JSON:** {"display_name":"Alex","phone_number_e164":"+14155550124","email":"alex@example.com","relationship":"friend","notification_channels":["sms","push"]}
 - **Response 201:** Contact shape above; verified_channels initially empty.
-- **Validation:** At least one phone/email; name 1–80; relationship max 40; channels are sms, email, push; maximum 10 contacts per user; no duplicate normalized phone/email per owner.
+- **Validation:** At least one phone/email; name 1–80; relationship max 40; channels are sms, email, push; sms requires a phone and email requires an email; maximum 10 contacts per user; no duplicate normalized phone/email per owner. Push to a trusted contact is DISABLED until contact-linked devices are supported; push to the user's own devices is supported by device registration.
 - **Errors/statuses:** 401, 409, 422, 429.
 
 ### PUT /api/v1/contacts/{contact_id}
@@ -153,20 +153,36 @@ Contacts are verified out of band before receiving SMS or push alerts. These CRU
 - **Authentication:** User bearer token; owner only.
 - **Request JSON:** Same fields as POST.
 - **Response 200:** Updated Contact.
-- **Validation:** Same as POST. Changing a phone/email clears that channel's verification until re-verified.
+- **Validation:** Same as POST. Changing a phone, email, or notification channels clears verification, revokes that contact's active shares and old action links, and disables queued messages to the previous configuration.
 - **Errors/statuses:** 401, 404, 409, 422.
+
+### POST /api/v1/contacts/{contact_id}/verification-challenge
+- **Purpose:** Send a one-time code to a contact's selected channel.
+- **Authentication:** User bearer token; contact owner only.
+- **Request JSON:** {"channel":"sms"}; channel is sms or email.
+- **Response 202:** {"status":"sent","channel":"sms","expires_at":"..."} only after provider acceptance. The code is never returned by the API.
+- **Validation:** The contact has the selected address and has enabled that channel. Code expires in 10 minutes, is single-use, and allows at most five attempts.
+- **Errors/statuses:** 401, 404, 422, 429, 503 PROVIDER_UNCONFIGURED or PROVIDER_UNAVAILABLE.
+
+### POST /api/v1/contacts/{contact_id}/verify
+- **Purpose:** Verify a trusted contact channel.
+- **Authentication:** User bearer token; contact owner only.
+- **Request JSON:** {"channel":"sms","code":"123456"}
+- **Response 200:** Updated Contact shape.
+- **Validation:** Six numeric digits; latest unexpired challenge for this contact/channel; maximum five attempts.
+- **Errors/statuses:** 400 INVALID_VERIFICATION_CODE or VERIFICATION_EXPIRED; 401, 404, 422.
 
 ### DELETE /api/v1/contacts/{contact_id}
 - **Purpose:** Remove a contact and revoke contact-scoped access.
 - **Authentication:** User bearer token; owner only.
 - **Request:** None.
 - **Response:** 204 No Content.
-- **Validation:** Active shares are revoked for this contact.
+- **Validation:** Active shares and queued messages are revoked for this contact.
 - **Errors/statuses:** 401, 404.
 
 ## Emergency events
 
-The backend stores supplied detections; it does not infer or rescore them. Notification jobs are created from owner policy, consent, and verified contact configuration. A stored event does not imply an external alert was delivered.
+The backend stores supplied detections; it does not infer or rescore them. Notification jobs are created from owner policy, consent, verified contact configuration, and active user device registrations. A stored event does not imply an external alert was delivered. SMS/email alerts go to verified contacts; Firebase push alerts go to the owner's registered devices.
 
 Emergency shape:
 ~~~json
@@ -175,10 +191,10 @@ Emergency shape:
 
 ### POST /api/v1/emergencies
 - **Purpose:** Ingest and persist a detection-backed emergency.
-- **Authentication:** User bearer token for mobile source; AI service JWT with detection:write for ai_engine.
-- **Request JSON:** {"source":"ai_engine","source_event_id":"uuid","subject_user_id":"uuid","occurred_at":"2026-12-06T10:30:00Z","detection":{"timestamp":"2026-12-06T10:30:00Z","classification":"screaming","confidence":0.91,"risk_score":0.87,"risk_level":"HIGH","events":["screaming"],"model_version":"1.0.0"},"location":{"latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z"},"consent_record_id":"uuid"}
+- **Authentication:** User bearer token for mobile source; configured `AI_ENGINE_TOKEN` bearer credential for ai_engine ingestion (write-only event scope).
+- **Request JSON:** {"source":"ai_engine","source_event_id":"uuid","subject_user_id":"uuid","occurred_at":"2026-12-06T10:30:00Z","detection":{"timestamp":"2026-12-06T10:30:00Z","classification":"screaming","confidence":0.91,"risk_score":0.87,"risk_level":"HIGH","events":["screaming"],"model_version":"1.0.0"},"location":{"latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z"}}
 - **Response 201:** Emergency shape above. Notification summary reflects persisted queue outcomes only.
-- **Validation:** Idempotency-Key header required, 1–128 safe ASCII characters; source_event_id UUID; subject_user_id required only for AI service and forbidden for users; timestamps follow shared rules; classification 1–80; confidence/risk_score 0..1; risk_level enum; events array 1–20 strings of 1–80 characters; model_version 1–64. Location is optional and range-checked. Audio requires valid audio consent.
+- **Validation:** Idempotency-Key header required, 1–128 safe ASCII characters; source_event_id UUID; subject_user_id required only for AI service and forbidden for users; timestamps follow shared rules; classification 1–80; confidence/risk_score 0..1; risk_level enum; events array 1–20 strings of 1–80 characters; model_version 1–64. Location is optional and range-checked; including coordinates requires current LIVE_LOCATION consent. Audio evidence uses the separate upload endpoint.
 - **Errors/statuses:** 200 with existing event for exact replay; 401, 403, 409 DUPLICATE_EVENT for conflicting replay, 422, 429, 503 for storage unavailable.
 
 ### GET /api/v1/emergencies
@@ -186,7 +202,7 @@ Emergency shape:
 - **Authentication:** User bearer token; scoped contact token only for its permitted active event.
 - **Request:** Query status, risk_level, from, to, page, page_size.
 - **Response 200:** Paged Emergency list; contact response is limited to fields authorized by active share.
-- **Validation:** Valid enums; from <= to; maximum range 90 days.
+- **Validation:** Valid enums; RFC 3339 timestamps with UTC offsets; from <= to; maximum range 90 days; query timestamps are limited to the recent 90-day history window.
 - **Errors/statuses:** 401, 403, 422.
 
 ### GET /api/v1/emergencies/{event_id}
@@ -215,7 +231,7 @@ Emergency shape:
 
 ### POST /api/v1/emergencies/{event_id}/resolve
 - **Purpose:** Resolve/cancel an event and stop its location sharing.
-- **Authentication:** Event owner; operator may resolve under audited policy.
+- **Authentication:** Event owner.
 - **Request JSON:** {"resolution":"RESOLVED","reason":"Reached safety"}; resolution is RESOLVED or CANCELLED.
 - **Response 200:** Updated Emergency.
 - **Validation:** Reason 1–240 characters; event must be non-terminal. Resolution revokes event-scoped location access.
@@ -230,8 +246,8 @@ Location is private by default. Coordinates are visible to the owner and, only d
 - **Authentication:** User bearer token.
 - **Request JSON:** {"latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"2026-12-06T10:30:00Z","event_id":"uuid","sharing_session_id":"uuid"}
 - **Response 201:** {"id":"uuid","latitude":37.7749,"longitude":-122.4194,"accuracy_m":12.0,"recorded_at":"...","maps_url":"https://www.google.com/maps?q=37.7749,-122.4194"}
-- **Validation:** Coordinate/accuracy ranges above; recorded_at no more than 10 minutes future and no older than 24 hours; referenced event/session must belong to caller and be active.
-- **Errors/statuses:** 401, 403, 404, 422, 429.
+- **Validation:** Coordinate/accuracy ranges above; recorded_at no more than 10 minutes future and no older than 24 hours; referenced event/session must belong to caller and be active. Current LIVE_LOCATION consent is required.
+- **Errors/statuses:** 401, 403 CONSENT_REQUIRED, 404, 422, 429.
 
 ### GET /api/v1/location/current
 - **Purpose:** Read latest location.
@@ -246,15 +262,16 @@ Location is private by default. Coordinates are visible to the owner and, only d
 - **Authentication:** User bearer token; contacts cannot read history.
 - **Request:** Query from, to, optional event_id, page, page_size.
 - **Response 200:** Paged list of Location shapes.
-- **Validation:** from <= to; max 30-day range; event belongs to caller.
+- **Validation:** RFC 3339 timestamps with UTC offsets; from <= to; max 30-day range; results also obey the caller's configured retention window; event belongs to caller.
 - **Errors/statuses:** 401, 404, 422.
 
 ### POST /api/v1/location/sharing/start
 - **Purpose:** Share live location for an active emergency with selected verified contacts.
 - **Authentication:** User bearer token.
 - **Request JSON:** {"event_id":"uuid","contact_ids":["uuid"],"expires_in_seconds":3600}
-- **Response 201:** {"id":"uuid","event_id":"uuid","contact_ids":["uuid"],"started_at":"...","expires_at":"...","status":"ACTIVE"}
+- **Response 201:** {"id":"uuid","event_id":"uuid","contact_ids":["uuid"],"started_at":"...","expires_at":"...","status":"ACTIVE","notification_summary":{"queued":1,"disabled":0,"failed":0}}
 - **Validation:** Event is owned and non-terminal; 1–10 verified contacts belong to owner; expiry 60–86400 seconds; current LIVE_LOCATION consent required.
+- **Delivery:** A contact invite includes a short-lived action link only after SMS/email delivery is queued. `notification_summary` reports persisted outcomes; unavailable providers or unsupported contact push are counted as disabled.
 - **Errors/statuses:** 401, 403 CONSENT_REQUIRED, 404, 409, 422.
 
 ### POST /api/v1/location/sharing/stop
@@ -295,7 +312,7 @@ Audio is opt-in, short, event-linked, and AES-256-GCM encrypted before durable s
 
 ## Notifications
 
-Providers require environment-managed credentials. Missing/invalid setup is explicitly DISABLED or PROVIDER_UNCONFIGURED; the API never reports an unsent message as sent. Delivery attempts are persisted with sanitized provider responses. Secrets and full device tokens are never returned.
+Providers require environment-managed credentials. Missing/invalid setup is explicitly DISABLED or PROVIDER_UNCONFIGURED; the API never reports an unsent message as sent. Delivery attempts are persisted with sanitized provider responses. Secrets and full device tokens are never returned. Push is supported for a user's registered device; trusted-contact push is DISABLED with `CONTACT_PUSH_UNSUPPORTED` because contacts do not own device registrations in this API.
 
 ### POST /api/v1/notifications/register-device
 - **Purpose:** Register or refresh a push token.
@@ -303,7 +320,7 @@ Providers require environment-managed credentials. Missing/invalid setup is expl
 - **Request JSON:** {"platform":"ios","device_token":"provider-token","device_id":"client-generated-uuid"}
 - **Response 201:** {"id":"uuid","platform":"ios","active":true,"created_at":"..."}
 - **Validation:** Platform ios/android/web; token 1–4096 characters; device_id UUID; one active token per user/device_id; token is protected at rest.
-- **Errors/statuses:** 401, 409, 422, 429.
+- **Errors/statuses:** 401, 409, 422, 429, 503 ENCRYPTION_UNAVAILABLE if DEVICE_TOKEN_ENCRYPTION_KEY is missing or invalid.
 
 ### GET /api/v1/notifications
 - **Purpose:** List caller's notifications.
@@ -344,7 +361,7 @@ Providers require environment-managed credentials. Missing/invalid setup is expl
 - **Authentication:** User bearer token.
 - **Request JSON:** {"audio_retention_days":7,"location_history_retention_days":7}
 - **Response 200:** Updated settings.
-- **Validation:** Both fields required; integers 0–30. Zero means promptly delete eligible data; legal/security audit retention may apply.
+- **Validation:** Both fields required; integers 0–30. The new limits apply immediately to API reads and delete already expired data. Run `scripts/cleanup_retention.py` daily to purge expired files and remaining eligible rows; security audit metadata has separate retention.
 - **Errors/statuses:** 401, 422.
 
 ### GET /api/v1/privacy/consent

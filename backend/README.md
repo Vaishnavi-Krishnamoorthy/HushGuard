@@ -15,11 +15,11 @@ From the backend directory:
 1. Create and activate a virtual environment.
 2. Install dependencies with python -m pip install -r requirements.txt.
 3. Copy .env.example to .env and set a unique JWT_SECRET_KEY. Keep real credentials and encryption keys out of Git.
-4. For PostgreSQL, start a local database or use docker compose up -d db; set DATABASE_URL to postgresql+psycopg://hushguard:local-only-change-me@localhost:5432/hushguard.
+4. For a SQLite quick start, set DATABASE_URL in `.env` to `sqlite:///./hushguard.db`. For PostgreSQL, point DATABASE_URL at a running PostgreSQL 14+ service. The included Compose setup starts both PostgreSQL and the API.
 5. Run migrations with alembic upgrade head.
 6. Start the API with uvicorn app.main:app --reload.
 
-The local API is available at http://127.0.0.1:8000, OpenAPI docs at /docs, liveness at /health. For a quick SQLite run, leave DATABASE_URL at its development default and run the migration before starting.
+The local API is available at http://127.0.0.1:8000, OpenAPI docs at /docs, liveness at /health. Run the migration before starting the API.
 
 ## Docker
 

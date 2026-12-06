@@ -1,0 +1,24 @@
+# Python
+.venv/
+.venv*/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Downloaded datasets & intermediate cache (reproducible via scripts/prepare_datasets.py)
+data/raw/
+data/processed/
+*.wav
+*.flac
+*.mp3
+*.zip
+*.tar.gz
+
+# Keep trained model artifacts & evaluation metrics in models/
+!models/*.pt
+!models/*.onnx
+!models/*.json

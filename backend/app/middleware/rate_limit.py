@@ -22,6 +22,10 @@ class InMemoryRateLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if path in {"/api/v1/auth/login", "/api/v1/auth/register"}:
             limit = 10
+        elif path == "/api/v1/auth/resend-verification":
+            limit = 3
+        elif path == "/api/v1/auth/verify-email":
+            limit = 5
         elif path.endswith("/verification-challenge") or path == "/api/v1/notifications/test":
             limit = 3
         elif path == "/api/v1/evidence/upload":

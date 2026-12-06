@@ -27,7 +27,7 @@ Copy .env.example to .env, set JWT_SECRET_KEY and the keys for features you inte
 
 ## Database and migrations
 
-The normalized schema contains users, user_profiles, trusted_contacts, emergency_events, gps_locations, location_sharing_sessions, location_session_contacts, audio_evidence, device_registrations, notifications, notification_delivery_attempts, consent_records, privacy_settings, audit_logs, refresh_tokens, websocket_tickets, contact_verification_challenges, and account_deletion_requests. Foreign keys, unique constraints, status/range checks, and indexes are declared in SQLAlchemy models. Alembic owns schema changes; do not use create_all in deployed startup.
+The normalized schema contains users, user_profiles, trusted_contacts, emergency_events, gps_locations, location_sharing_sessions, location_session_contacts, audio_evidence, device_registrations, notifications, notification_delivery_attempts, consent_records, privacy_settings, audit_logs, refresh_tokens, email_verification_tokens, websocket_tickets, contact_verification_challenges, and account_deletion_requests. Foreign keys, unique constraints, status/range checks, and indexes are declared in SQLAlchemy models. Alembic owns schema changes; do not use create_all in deployed startup.
 
 Apply new migrations with alembic upgrade head; inspect revisions with alembic history. Run scripts/cleanup_retention.py daily to purge expired evidence, old location history, and accounts whose 30-day deletion delay has elapsed.
 
@@ -44,7 +44,7 @@ Tests use an isolated in-memory SQLite database and do not send provider message
 - **AI engine:** Set AI_ENGINE_TOKEN to a high-entropy service secret. Send a Bearer token and structured Detection payload to POST /api/v1/emergencies. Use a stable source_event_id and Idempotency-Key. This backend stores submitted values; it does not run an AI model.
 - **SMS:** Configure TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER. SMS is disabled unless all are present.
 - **Push:** Set FIREBASE_CREDENTIALS_PATH to a mounted Firebase service-account file and set DEVICE_TOKEN_ENCRYPTION_KEY. Emergency push alerts go to the user's registered devices when notification consent is granted. Push-token invalidation is handled when FCM reports an unregistered token. Trusted-contact push is reported disabled until contacts can register their own devices.
-- **Email:** Configure SMTP_HOST and SMTP_FROM_ADDRESS; add SMTP_USERNAME and SMTP_PASSWORD when the relay requires login.
+- **Email:** Configure SMTP_HOST and SMTP_FROM_ADDRESS; add SMTP_USERNAME and SMTP_PASSWORD when the relay requires login. Email verification uses 30-minute, single-use links; configure FRONTEND_BASE_URL for deployed links and keep it on HTTPS in production.
 - **Audio:** Generate a dedicated 32-byte AES key and base64 encode it into AUDIO_ENCRYPTION_KEY. Without it, evidence upload and decryption return an explicit unavailable response. Files are encrypted with AES-256-GCM before storage.
 - **GPS:** The mobile app submits coordinates to POST /api/v1/location. No external GPS provider is called; sharing is private and event-scoped.
 

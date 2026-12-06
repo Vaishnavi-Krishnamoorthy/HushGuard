@@ -19,8 +19,9 @@ All primary keys are UUID strings. Timestamps use timezone-aware columns and are
 | privacy_settings | One-to-one evidence/location retention choices. Cascades with user. |
 | audit_logs | Resource access/change audit trail; actor becomes null if account is removed. |
 | refresh_tokens | Hashed one-use refresh credentials and revocation families. Cascades with user. |
+| email_verification_tokens | One current SHA-256 hash per user for a high-entropy, single-use verification token, with expiry and consumption timestamps. Cascades with user. |
 | websocket_tickets | One-use scoped WebSocket credentials, including the contact authorization version when relevant; cascades with user/contact. |
 | contact_verification_challenges | Hashed one-time verification codes and expiry/attempt counts. Cascades with contact. |
 | account_deletion_requests | Delayed deletion schedule; user link is set null after purge. |
 
-Unique constraints prevent duplicate account email, duplicate owner/contact phone or email, duplicate source event IDs per owner/source, duplicate emergency idempotency keys per owner, duplicate user/device registrations, and duplicate contact membership per sharing session. Indexes support owner timelines, event status/risk views, location history, expiry cleanup, notification history, consent lookup, and delivery-attempt lookup.
+Unique constraints prevent duplicate account email, duplicate owner/contact phone or email, duplicate source event IDs per owner/source, duplicate emergency idempotency keys per owner, duplicate user/device registrations, duplicate contact membership per sharing session, and duplicate verification token hashes or user records. Indexes support owner timelines, event status/risk views, location history, expiry cleanup, notification history, consent lookup, and delivery-attempt lookup.

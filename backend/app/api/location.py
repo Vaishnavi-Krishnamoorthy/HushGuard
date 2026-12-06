@@ -21,7 +21,7 @@ from app.models import (
     TrustedContact,
     User,
 )
-from app.schemas import LocationIn, LocationShareStartIn, LocationShareStopIn
+from app.schemas import LocationCurrentMissingOut, LocationIn, LocationPointOut, LocationShareStartIn, LocationShareStopIn
 from app.services.notifications import latest_consent, queue_location_share_notifications, deliver_notification_and_broadcast
 from app.websocket.manager import manager
 
@@ -94,7 +94,7 @@ async def store_location(payload: LocationIn, request: Request, db: DbSession, u
     return response
 
 
-@router.get("/current")
+@router.get("/current", response_model=LocationPointOut | LocationCurrentMissingOut)
 def current_location(
     db: DbSession,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(optional_bearer)],
@@ -119,7 +119,7 @@ def current_location(
         if event_id:
             query = query.filter(GPSLocation.event_id == event_id)
         location = query.order_by(GPSLocation.recorded_at.desc()).first()
-        return {"location": location_json(location) if location else None}
+        return location_json(location) if location else {"location": None}
     if claims.get("typ") == "contact_action" and event_id:
         event = db.get(EmergencyEvent, event_id)
         if event is None:
@@ -152,7 +152,7 @@ def current_location(
             .order_by(GPSLocation.recorded_at.desc())
             .first()
         )
-        return {"location": location_json(location) if location else None}
+        return location_json(location) if location else {"location": None}
     raise _problem("FORBIDDEN", "Credential cannot access this location.", 403)
 
 

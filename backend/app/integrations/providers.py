@@ -43,7 +43,7 @@ def _send_sms(recipient: str, body: str) -> DeliveryResult:
         return DeliveryResult(True, "FAILED", "twilio", error_code=type(exc).__name__[:80])
 
 
-def _send_email(recipient: str, title: str, body: str) -> DeliveryResult:
+def send_email(recipient: str, title: str, body: str) -> DeliveryResult:
     if not provider_configured("email"):
         return DeliveryResult(False, "DISABLED", "smtp", error_code="PROVIDER_UNCONFIGURED")
     message = EmailMessage()
@@ -98,7 +98,7 @@ def deliver(notification: Notification, registration: DeviceRegistration | None 
     if notification.channel == "email":
         if not notification.recipient_address:
             return DeliveryResult(False, "DISABLED", "smtp", error_code="RECIPIENT_UNAVAILABLE")
-        return _send_email(notification.recipient_address, notification.title, notification.body)
+        return send_email(notification.recipient_address, notification.title, notification.body)
     if notification.channel == "push":
         if registration is None:
             return DeliveryResult(False, "DISABLED", "fcm", error_code="DEVICE_UNAVAILABLE")
@@ -111,5 +111,5 @@ def send_verification_code(channel: str, recipient: str, code: str) -> DeliveryR
     if channel == "sms":
         return _send_sms(recipient, message)
     if channel == "email":
-        return _send_email(recipient, "HushGuard contact verification", message)
+        return send_email(recipient, "HushGuard contact verification", message)
     return DeliveryResult(False, "DISABLED", channel, error_code="UNSUPPORTED_CHANNEL")

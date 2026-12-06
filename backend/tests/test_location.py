@@ -18,6 +18,7 @@ def test_gps_storage_history_and_auth(client):
     account = register_user(client)
     authorize(client, account["access_token"])
     grant_live_location(client)
+    assert client.get("/api/v1/location/current").json() == {"location": None}
     now = datetime.now(UTC).isoformat()
     location = client.post(
         "/api/v1/location",
@@ -25,7 +26,9 @@ def test_gps_storage_history_and_auth(client):
     )
     assert location.status_code == 201
     assert "google.com/maps" in location.json()["maps_url"]
-    assert client.get("/api/v1/location/current").json()["location"]["latitude"] == 37.7749
+    current = client.get("/api/v1/location/current")
+    assert current.json()["latitude"] == 37.7749
+    assert "location" not in current.json()
     assert client.get("/api/v1/location/history").json()["total"] == 1
 
     client.headers.pop("Authorization")
@@ -81,7 +84,8 @@ def test_contact_location_requires_active_share(client, db_session):
     client.headers.update({"Authorization": f"Bearer {action}"})
     response = client.get(f"/api/v1/location/current?event_id={event['id']}")
     assert response.status_code == 200
-    assert response.json()["location"]["latitude"] == 37.7
+    assert response.json()["latitude"] == 37.7
+    assert "location" not in response.json()
 
 
 def test_location_history_requires_offset(client):

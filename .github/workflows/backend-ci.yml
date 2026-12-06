@@ -1,0 +1,93 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - feature/backend-infrastructure
+  push:
+    branches:
+      - feature/backend-infrastructure
+      - feature/backend-ci
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests and migration validation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        id: dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate Python syntax
+        run: python -m compileall -q app alembic tests
+
+      - name: Validate backend imports
+        run: python -c "import app.main; import app.models; print('Backend imports validated')"
+
+      - name: Run backend pytest suite
+        run: python -m pytest -q -ra --junitxml=pytest-results.xml
+
+      - name: Publish pytest results
+        if: always()
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report_path = Path("pytest-results.xml")
+          if report_path.exists():
+              try:
+                  root = ElementTree.parse(report_path).getroot()
+                  suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+                  counts = {
+                      "tests": sum(int(suite.get("tests", "0")) for suite in suites),
+                      "failures": sum(int(suite.get("failures", "0")) for suite in suites),
+                      "errors": sum(int(suite.get("errors", "0")) for suite in suites),
+                      "skipped": sum(int(suite.get("skipped", "0")) for suite in suites),
+                  }
+                  counts["passed"] = max(
+                      counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"],
+                      0,
+                  )
+                  summary = (
+                      "### Backend pytest results\n\n"
+                      f"- Passed: {counts['passed']}\n"
+                      f"- Failed: {counts['failures']}\n"
+                      f"- Errors: {counts['errors']}\n"
+                      f"- Skipped: {counts['skipped']}\n"
+                  )
+              except (ElementTree.ParseError, OSError) as error:
+                  summary = f"### Backend pytest results\n\nCould not parse pytest report: {error}\n"
+          else:
+              summary = "### Backend pytest results\n\nNo pytest report was produced.\n"
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write(summary)
+          PY
+
+      - name: Validate Alembic migrations
+        if: ${{ always() && steps.dependencies.outcome == 'success' }}
+        env:
+          DATABASE_URL: sqlite+pysqlite:////tmp/hushguard-alembic-ci.db
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check

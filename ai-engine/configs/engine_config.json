@@ -1,0 +1,74 @@
+{
+  "model_version": "1.0.0",
+  "classes": [
+    "normal_speech",
+    "whispering",
+    "shouting",
+    "screaming",
+    "crying",
+    "agitated_speech",
+    "laughing",
+    "sharp_impacts",
+    "door_slamming",
+    "glass_breaking",
+    "background_noise",
+    "vehicle_noise",
+    "silence"
+  ],
+  "audio": {
+    "sample_rate": 16000,
+    "window_seconds": 2.0,
+    "hop_seconds": 0.5,
+    "n_fft": 1024,
+    "hop_length": 256,
+    "win_length": 512,
+    "n_mels": 64,
+    "n_mfcc": 40,
+    "fmin": 50.0,
+    "fmax": 8000.0,
+    "pre_emphasis": 0.97,
+    "noise_reduction_strength": 0.75,
+    "target_rms_dbfs": -20.0,
+    "silence_rms_threshold": 0.005
+  },
+  "vad": {
+    "frame_length": 400,
+    "hop_length": 160,
+    "energy_threshold_db": -42.0,
+    "min_speech_ratio": 0.12,
+    "zcr_max_voiced": 0.45,
+    "flatness_max_tonal": 0.65
+  },
+  "risk_engine": {
+    "window_buffer_size": 12,
+    "temporal_horizon_seconds": 15.0,
+    "min_distress_confidence": 0.52,
+    "strong_distress_confidence": 0.72,
+    "benign_suppression_confidence": 0.60,
+    "hysteresis_hold_windows": 3,
+    "hysteresis_decay_rate": 0.12,
+    "noise_floor_high_rms": 0.12,
+    "noise_floor_penalty": 0.15,
+    "risk_thresholds": {
+      "LOW": 0.20,
+      "ELEVATED": 0.42,
+      "HIGH": 0.68,
+      "CRITICAL": 0.85
+    },
+    "class_severity_weights": {
+      "screaming": 0.92,
+      "glass_breaking": 0.78,
+      "shouting": 0.62,
+      "agitated_speech": 0.58,
+      "sharp_impacts": 0.48,
+      "crying": 0.46,
+      "door_slamming": 0.40,
+      "whispering": 0.30,
+      "vehicle_noise": 0.05,
+      "background_noise": 0.03,
+      "laughing": 0.02,
+      "normal_speech": 0.02,
+      "silence": 0.0
+    }
+  }
+}

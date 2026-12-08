@@ -1,8 +1,17 @@
-"""Catalog of legitimate, open-licensed public audio datasets and class mappings."""
+"""Catalog of public audio datasets, their source terms, and class mappings."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+
+# Immutable upstream revisions used by the downloader and recorded in each
+# generated dataset summary. Update these deliberately when refreshing corpora.
+DATASET_REVISIONS: dict[str, str] = {
+    "esc50": "33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6",
+    "fsd50k": "ccf1acaff12f3f4a4c10052dddafbb6d22152c9b",
+    "ravdess_speech_mirror": "7d9639f0854a3a5d20df2552851abbe9f6493797",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,8 +27,8 @@ class DatasetSource:
 DATASET_SOURCES: tuple[DatasetSource, ...] = (
     DatasetSource(
         name="FSD50K (Freesound Dataset 50K)",
-        license="CC BY 4.0",
-        url="https://huggingface.co/datasets/Fhrozen/FSD50k (canonical DOI: 10.5281/zenodo.4060432)",
+        license="Dataset curation: CC BY 4.0; clip-level: CC0, CC-BY, CC-BY-NC, or CC Sampling+ (see per-clip metadata)",
+        url="https://huggingface.co/datasets/Fhrozen/FSD50k/tree/ccf1acaff12f3f4a4c10052dddafbb6d22152c9b (canonical DOI: 10.5281/zenodo.4060432)",
         citation="Fonseca et al., 'FSD50K: An Open Dataset of Human-Labeled Sound Events', IEEE/ACM TASLP 2022.",
         classes_covered=(
             "normal_speech",
@@ -41,8 +50,8 @@ DATASET_SOURCES: tuple[DatasetSource, ...] = (
     ),
     DatasetSource(
         name="RAVDESS (Ryerson Audio-Visual Database of Emotional Speech)",
-        license="CC BY-NC-SA 4.0",
-        url="https://huggingface.co/datasets/viks66/ravdess_speech (canonical DOI: 10.5281/zenodo.1188976)",
+        license="CC BY-NC-SA 4.0; separate commercial license available from dataset authors",
+        url="https://huggingface.co/datasets/viks66/ravdess_speech/tree/7d9639f0854a3a5d20df2552851abbe9f6493797 (canonical DOI: 10.5281/zenodo.1188976)",
         citation="Livingstone & Russo, 'The Ryerson Audio-Visual Database of Emotional Speech and Song', PLOS ONE 2018.",
         classes_covered=("normal_speech", "agitated_speech", "silence"),
         notes=(
@@ -53,8 +62,8 @@ DATASET_SOURCES: tuple[DatasetSource, ...] = (
     ),
     DatasetSource(
         name="ESC-50 (Dataset for Environmental Sound Classification)",
-        license="CC BY-NC 3.0",
-        url="https://github.com/karoldvl/ESC-50/archive/refs/heads/master.zip",
+        license="CC BY-NC 3.0 for ESC-50; ESC-10 subset is CC BY (the pipeline uses the full ESC-50 set)",
+        url="https://github.com/karoldvl/ESC-50/tree/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6",
         citation="Piczak, 'ESC: Dataset for Environmental Sound Classification', ACM Multimedia 2015.",
         classes_covered=(
             "crying",

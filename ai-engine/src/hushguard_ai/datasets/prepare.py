@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -14,7 +15,7 @@ from tqdm import tqdm
 from hushguard_ai.audio.features import extract_features
 from hushguard_ai.audio.preprocessing import load_audio, preprocess_audio
 from hushguard_ai.config import TARGET_CLASSES, EngineConfig
-from hushguard_ai.datasets.catalog import ESC50_CLASS_MAP, RAVDESS_EMOTION_MAP
+from hushguard_ai.datasets.catalog import DATASET_REVISIONS, ESC50_CLASS_MAP, RAVDESS_EMOTION_MAP
 
 
 def _extract_active_windows(
@@ -112,7 +113,10 @@ def prepare_window_manifest(
     records: list[dict[str, object]] = []
 
     # 1. ESC-50 (official 5-fold split)
-    esc_root = raw_dir / "esc50" / "ESC-50-master"
+    esc_candidates = sorted(
+        path for path in (raw_dir / "esc50").glob("ESC-50-*") if (path / "meta" / "esc50.csv").exists()
+    )
+    esc_root = esc_candidates[0] if esc_candidates else raw_dir / "esc50" / "ESC-50-master"
     esc_csv = esc_root / "meta" / "esc50.csv"
     if esc_csv.exists():
         with open(esc_csv, "r", encoding="utf-8") as fh:
@@ -215,8 +219,10 @@ def prepare_window_manifest(
     for rec in tqdm(records, desc="Extracting windows & features"):
         try:
             audio, loaded_sr = load_audio(rec["path"], target_sr=sr)  # type: ignore[arg-type]
-        except Exception:
-            continue
+        except Exception as exc:
+            raise RuntimeError(
+                f"Failed to load source clip {rec['clip_id']} from {rec['path']}."
+            ) from exc
         windows = _extract_active_windows(
             audio,
             loaded_sr,
@@ -244,8 +250,8 @@ def prepare_window_manifest(
             continue
         try:
             audio, loaded_sr = load_audio(wav_path, target_sr=sr)
-        except Exception:
-            continue
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load RAVDESS silence source {wav_path}.") from exc
         s_wins = _extract_ravdess_silence_segments(audio, loaded_sr, win_samples)
         for w_idx, win in enumerate(s_wins):
             if silence_counts[split] >= silence_caps[split]:
@@ -260,7 +266,12 @@ def prepare_window_manifest(
             silence_counts[split] += 1
 
     processed_dir.mkdir(parents=True, exist_ok=True)
-    summary: dict[str, object] = {"classes": list(TARGET_CLASSES), "splits": {}}
+    summary: dict[str, object] = {
+        "seed": seed,
+        "dataset_revisions": DATASET_REVISIONS,
+        "classes": list(TARGET_CLASSES),
+        "splits": {},
+    }
 
     for split, payload in split_data.items():
         if not payload["label"]:
@@ -280,6 +291,10 @@ def prepare_window_manifest(
             sources=src_arr,
             clip_ids=cid_arr,
         )
+        sha256 = hashlib.sha256()
+        with open(out_npz, "rb") as feature_file:
+            for chunk in iter(lambda: feature_file.read(1024 * 1024), b""):
+                sha256.update(chunk)
         counts = Counter(TARGET_CLASSES[i] for i in lbl_arr.tolist())
         source_counts = Counter(payload["source"])
         summary["splits"][split] = {  # type: ignore[index]
@@ -287,6 +302,8 @@ def prepare_window_manifest(
             "class_counts": dict(sorted(counts.items())),
             "source_counts": dict(sorted(source_counts.items())),
             "file": str(out_npz),
+            "file_bytes": out_npz.stat().st_size,
+            "sha256": sha256.hexdigest(),
         }
 
     # Save a few real test WAVs metadata reference (not committed, local verification only)

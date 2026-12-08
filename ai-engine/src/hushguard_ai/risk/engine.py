@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from hushguard_ai.config import (
@@ -42,6 +42,8 @@ LEVEL_ORDER: tuple[RiskLevel, ...] = (
 @dataclass(slots=True)
 class _WindowObservation:
     timestamp: datetime
+    evidence_start: datetime
+    evidence_end: datetime
     classification: str
     confidence: float
     verified_distress: bool
@@ -101,20 +103,58 @@ class RiskAssessmentEngine:
         horizon = self.cfg.temporal_horizon_seconds
         while self._history:
             age = (now - self._history[0].timestamp).total_seconds()
-            if age > horizon:
+            if age > horizon or age < 0:
                 self._history.popleft()
             else:
                 break
+
+    @staticmethod
+    def _independent_distress_events(
+        observations: list[_WindowObservation],
+    ) -> list[_WindowObservation]:
+        """Keep verified windows whose audio evidence does not overlap prior evidence."""
+        accepted: list[_WindowObservation] = []
+        latest_end: datetime | None = None
+        for item in observations:
+            if not item.verified_distress:
+                continue
+            if latest_end is None or item.evidence_start >= latest_end:
+                accepted.append(item)
+                latest_end = item.evidence_end
+        return accepted
 
     def evaluate(
         self,
         prediction: ClassificationOutput,
         timestamp: datetime | None = None,
+        *,
+        evidence_start: datetime | None = None,
+        evidence_end: datetime | None = None,
     ) -> RiskAssessment:
         """Run DETECT -> VERIFY -> ASSESS -> ALERT over the current acoustic window."""
-        now = timestamp or datetime.now(timezone.utc)
+        wall_now = datetime.now(timezone.utc)
+        now = timestamp or wall_now
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
+        if now > wall_now + timedelta(seconds=30):
+            raise ValueError("Risk timestamp cannot be more than 30 seconds in the future.")
+        # Accepted clock skew must never leave risk observations in the future.
+        now = min(now, wall_now)
+        if self._history and now < self._history[-1].timestamp:
+            now = self._history[-1].timestamp
+
+        end = evidence_end or now
+        start = evidence_start or (end - timedelta(seconds=2.0))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if (
+            start >= end
+            or end > wall_now
+            or (end - start).total_seconds() > self.engine_config.audio.window_seconds + 1e-6
+        ):
+            raise ValueError("Evidence interval must be positive, no longer than one window, and not future-dated.")
         self._prune_expired(now)
 
         reasons: list[str] = []
@@ -160,6 +200,8 @@ class RiskAssessmentEngine:
 
         obs = _WindowObservation(
             timestamp=now,
+            evidence_start=start,
+            evidence_end=end,
             classification=cls,
             confidence=conf,
             verified_distress=verified_distress,
@@ -172,7 +214,12 @@ class RiskAssessmentEngine:
 
         # --- Stage 3: ASSESS ---
         recent = list(self._history)
-        verified_events = [item for item in recent if item.verified_distress]
+        verified_events = self._independent_distress_events(recent)
+        independent_ids = {id(item) for item in verified_events}
+        if verified_distress and id(obs) not in independent_ids:
+            reasons.append(
+                "VERIFY: This distress window overlaps previously assessed audio and is not counted as new evidence."
+            )
         verified_classes = [item.classification for item in verified_events]
         verified_set = set(verified_classes)
         benign_count = sum(1 for item in recent if item.is_benign_counter)
@@ -180,7 +227,9 @@ class RiskAssessmentEngine:
         # Collect ordered unique recent detected events (prefer verified distress + current class)
         detected_events: list[str] = []
         for item in reversed(recent):
-            if (item.verified_distress or item.classification == cls) and item.classification not in detected_events:
+            if (
+                id(item) in independent_ids or item.classification == cls
+            ) and item.classification not in detected_events:
                 detected_events.append(item.classification)
         if not detected_events:
             detected_events = [cls]

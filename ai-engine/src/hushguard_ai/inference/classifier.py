@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,13 +14,54 @@ import onnxruntime as ort
 from hushguard_ai.audio.features import AcousticFeatures, extract_features
 from hushguard_ai.audio.preprocessing import PreprocessedAudio, load_audio, preprocess_audio
 from hushguard_ai.audio.vad import VadResult, detect_voice_activity
-from hushguard_ai.config import AI_ENGINE_ROOT, EngineConfig
+from hushguard_ai.config import AI_ENGINE_ROOT, TARGET_CLASSES, EngineConfig
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
     shifted = logits - np.max(logits, axis=-1, keepdims=True)
     exp = np.exp(shifted)
     return (exp / np.sum(exp, axis=-1, keepdims=True)).astype(np.float32)
+
+
+def validate_model_class_order(classes: object, source: str) -> tuple[str, ...]:
+    """Reject missing, extra, or reordered labels before model output is exposed."""
+    if not isinstance(classes, (list, tuple)) or tuple(classes) != TARGET_CLASSES:
+        raise ValueError(f"{source} class labels must exactly match the 13-class HushGuard order.")
+    return tuple(classes)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _validate_onnx_signature(session: ort.InferenceSession) -> None:
+    inputs = {item.name: item.shape for item in session.get_inputs()}
+    outputs = {item.name: item.shape for item in session.get_outputs()}
+    expected_inputs = {
+        "mel_spec": (1, 64, 126),
+        "mfcc": (3, 40, 126),
+    }
+    if set(inputs) != set(expected_inputs):
+        raise ValueError("ONNX model inputs do not match the expected feature contract.")
+    for name, expected_tail in expected_inputs.items():
+        shape = inputs[name]
+        if (
+            len(shape) != 4
+            or tuple(shape[1:]) != expected_tail
+            or shape[0] not in (None, "batch_size")
+        ):
+            raise ValueError(f"ONNX input {name!r} has an unexpected shape.")
+    if set(outputs) != {"logits"}:
+        raise ValueError("ONNX model must expose exactly one 'logits' output.")
+    output_shape = outputs["logits"]
+    if len(output_shape) != 2 or output_shape[1] != len(TARGET_CLASSES):
+        raise ValueError("ONNX output dimension does not match the 13 ordered labels.")
+    if output_shape[0] not in (None, "batch_size"):
+        raise ValueError("ONNX output batch dimension must be dynamic.")
 
 
 @dataclass(slots=True)
@@ -66,10 +109,25 @@ class AcousticClassifier:
         self.model_version: str = self.config.model_version
 
         labels_file = resolved.parent / "labels.json"
-        if labels_file.exists():
-            meta = json.loads(labels_file.read_text(encoding="utf-8"))
-            self.classes = tuple(meta.get("classes", self.classes))
-            self.model_version = str(meta.get("model_version", self.model_version))
+        manifest_file = resolved.parent / "model_manifest.json"
+        if not labels_file.is_file() or not manifest_file.is_file():
+            raise ValueError("Model labels and integrity manifest are required.")
+        labels_meta = json.loads(labels_file.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        self.classes = validate_model_class_order(labels_meta.get("classes"), "labels.json")
+        manifest_classes = validate_model_class_order(manifest.get("classes"), "model manifest")
+        if self.classes != manifest_classes:
+            raise ValueError("Model manifest labels do not match labels.json.")
+        self.model_version = str(labels_meta.get("model_version", ""))
+        if not self.model_version or self.model_version != str(manifest.get("model_version", "")):
+            raise ValueError("Model version does not match the integrity manifest.")
+
+        artifact = manifest.get("artifacts", {}).get(resolved.name)
+        if not isinstance(artifact, dict) or not resolved.is_file():
+            raise ValueError("Model file is not listed in the integrity manifest.")
+        actual_hash = _sha256_file(resolved)
+        if not hmac.compare_digest(actual_hash, str(artifact.get("sha256", ""))):
+            raise ValueError("Model file SHA-256 does not match the integrity manifest.")
 
         self._ort_session: ort.InferenceSession | None = None
         self._pt_model: object | None = None
@@ -78,13 +136,16 @@ class AcousticClassifier:
             self._ort_session = ort.InferenceSession(
                 str(self.model_path), providers=["CPUExecutionProvider"]
             )
+            _validate_onnx_signature(self._ort_session)
         elif self.backend == "pytorch":
             import torch
             from hushguard_ai.models.cnn import AcousticDistressCNN
 
             ckpt = torch.load(self.model_path, map_location="cpu", weights_only=True)
-            self.classes = tuple(ckpt.get("classes", self.classes))
-            self.model_version = str(ckpt.get("model_version", self.model_version))
+            self.classes = validate_model_class_order(ckpt.get("classes"), "PyTorch checkpoint")
+            self.model_version = str(ckpt.get("model_version", ""))
+            if self.model_version != str(manifest.get("model_version", "")):
+                raise ValueError("PyTorch checkpoint version does not match the integrity manifest.")
             model = AcousticDistressCNN(num_classes=len(self.classes))
             model.load_state_dict(ckpt["model_state_dict"])
             model.eval()

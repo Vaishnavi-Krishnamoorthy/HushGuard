@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
@@ -60,7 +60,15 @@ def test_end_to_end_streaming_with_onnx_and_risk_engine(engine_config: EngineCon
     for start in range(0, len(silence), 8000):
         for win in proc.push_chunk(silence[start : start + 8000], sample_rate=16000):
             pred = classifier.predict_waveform(win.waveform, sample_rate=win.sample_rate)
-            assessments.append(risk.evaluate(pred, timestamp=win.timestamp))
+            end = datetime.now(timezone.utc)
+            assessments.append(
+                risk.evaluate(
+                    pred,
+                    timestamp=end,
+                    evidence_start=end - timedelta(seconds=2),
+                    evidence_end=end,
+                )
+            )
 
     assert len(assessments) == 3
     for res in assessments:

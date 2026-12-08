@@ -27,7 +27,7 @@ def test_structured_response_and_backend_contract_compatibility() -> None:
     engine.evaluate(make_classification_output("screaming", 0.91), timestamp=t0)
     assessment = engine.evaluate(
         make_classification_output("screaming", 0.93),
-        timestamp=t0 + timedelta(seconds=1),
+        timestamp=t0 + timedelta(seconds=2),
     )
 
     api_resp = AcousticAnalysisResponse.from_assessment(assessment)
@@ -96,7 +96,7 @@ def test_backend_client_dispatches_only_on_alert() -> None:
     engine.reset()
     engine.evaluate(make_classification_output("screaming", 0.91), timestamp=t0)
     alert_assessment = engine.evaluate(
-        make_classification_output("screaming", 0.94), timestamp=t0 + timedelta(seconds=1)
+        make_classification_output("screaming", 0.94), timestamp=t0 + timedelta(seconds=2)
     )
     res2 = client.submit_if_alert(alert_assessment, subject_user_id=user_id)
     assert res2.submitted is True
@@ -114,10 +114,15 @@ def test_fastapi_ai_service_endpoints(engine_config: EngineConfig) -> None:
     assert onnx_path.exists()
 
     clf = AcousticClassifier(model_path=onnx_path, config=engine_config, backend="onnx")
-    app = create_app(HushGuardAIService(classifier=clf, config=engine_config))
+    token = "test-user-token-0123456789-abcdefgh"
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app(
+        HushGuardAIService(classifier=clf, config=engine_config),
+        credentials={"test-user": token},
+    )
     client = TestClient(app)
 
-    health = client.get("/health")
+    health = client.get("/health", headers=headers)
     assert health.status_code == 200
     assert health.json()["backend"] == "onnx"
 
@@ -125,6 +130,7 @@ def test_fastapi_ai_service_endpoints(engine_config: EngineConfig) -> None:
     resp = client.post(
         "/v1/analyze/waveform",
         json={"samples": tone.tolist(), "sample_rate": 16000, "session_id": "s1"},
+        headers=headers,
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -139,8 +145,9 @@ def test_fastapi_ai_service_endpoints(engine_config: EngineConfig) -> None:
         "/v1/analyze/audio-file",
         files={"file": ("sample.wav", buf.read(), "audio/wav")},
         data={"session_id": "s2"},
+        headers=headers,
     )
     assert file_resp.status_code == 200
 
-    reset_resp = client.post("/v1/stream/reset?session_id=s1")
+    reset_resp = client.post("/v1/stream/reset?session_id=s1", headers=headers)
     assert reset_resp.status_code == 200

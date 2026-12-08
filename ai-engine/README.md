@@ -82,10 +82,15 @@ Artifacts produced in `ai-engine/models/`:
 
 ### 4. Start the AI Microservice
 
+Configure a unique bearer token for each authenticated owner. Keep real credentials in a secret manager or process environment; never commit them to Git.
+
 ```powershell
 $env:PYTHONPATH = "src"
-.\.venv\Scripts\uvicorn.exe hushguard_ai.integration.api:create_app --factory --host 0.0.0.0 --port 8001
+$env:HUSHGUARD_AI_API_TOKENS = '{"user-uuid":"replace-with-a-random-secret-of-at-least-32-characters"}'
+.\.venv\Scripts\uvicorn.exe hushguard_ai.integration.api:create_app --factory --host 127.0.0.1 --port 8001
 ```
+
+Send `Authorization: Bearer <owner-token>` with every service request. Keep the API on a private network behind TLS and a trusted identity gateway when it serves multiple users. See [Security and Safety](docs/security.md).
 
 ### 5. Run Automated Tests
 
@@ -98,3 +103,4 @@ $env:PYTHONPATH = "src"
 - [Dataset Documentation](docs/dataset-documentation.md)
 - [Model Performance](docs/model-performance.md)
 - [Backend AI Integration](docs/ai-integration.md)
+- [Security and Safety](docs/security.md)

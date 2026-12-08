@@ -113,10 +113,13 @@ def prepare_window_manifest(
     records: list[dict[str, object]] = []
 
     # 1. ESC-50 (official 5-fold split)
+    esc_revision_root = raw_dir / "esc50" / DATASET_REVISIONS["esc50"]
     esc_candidates = sorted(
-        path for path in (raw_dir / "esc50").glob("ESC-50-*") if (path / "meta" / "esc50.csv").exists()
+        path
+        for path in esc_revision_root.glob("ESC-50-*")
+        if (path / "meta" / "esc50.csv").exists()
     )
-    esc_root = esc_candidates[0] if esc_candidates else raw_dir / "esc50" / "ESC-50-master"
+    esc_root = esc_candidates[0] if esc_candidates else esc_revision_root / "ESC-50-master"
     esc_csv = esc_root / "meta" / "esc50.csv"
     if esc_csv.exists():
         with open(esc_csv, "r", encoding="utf-8") as fh:
@@ -141,7 +144,7 @@ def prepare_window_manifest(
                     )
 
     # 2. RAVDESS (strict actor-disjoint split + real studio room-tone silence)
-    ravdess_root = raw_dir / "ravdess"
+    ravdess_root = raw_dir / "ravdess" / DATASET_REVISIONS["ravdess_speech_mirror"]
     ravdess_wavs = sorted(ravdess_root.rglob("*.wav"))
     silence_candidates: list[tuple[str, Path, int]] = []
     for wav_path in ravdess_wavs:
@@ -169,7 +172,7 @@ def prepare_window_manifest(
         )
 
     # 3. FSD50K curated (eval -> test; dev -> stratified 85% train / 15% val by clip)
-    fsd_index = raw_dir / "fsd50k" / "curated_index.csv"
+    fsd_index = raw_dir / "fsd50k" / DATASET_REVISIONS["fsd50k"] / "curated_index.csv"
     if fsd_index.exists():
         dev_by_class: dict[str, list[dict[str, str]]] = {}
         with open(fsd_index, "r", encoding="utf-8") as fh:

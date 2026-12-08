@@ -1,0 +1,26 @@
+{
+  "model_version": "1.0.0",
+  "classes": [
+    "normal_speech",
+    "whispering",
+    "shouting",
+    "screaming",
+    "crying",
+    "agitated_speech",
+    "laughing",
+    "sharp_impacts",
+    "door_slamming",
+    "glass_breaking",
+    "background_noise",
+    "vehicle_noise",
+    "silence"
+  ],
+  "artifacts": {
+    "best_model.pt": {
+      "sha256": "8fa586ddd9c787542dd61f49a7cc6a9bd767b2ed0b7f60e6ea9583c7bf4e294c"
+    },
+    "hushguard_cnn.onnx": {
+      "sha256": "f797909f0b801e627037376bacd6ef76e23f65b87310a2c1b5307b295bcfd4a2"
+    }
+  }
+}

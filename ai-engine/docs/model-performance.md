@@ -64,3 +64,5 @@ Because raw single-window audio classifiers inevitably make single-frame errors 
 - Contextual laughter suppression attenuates prior shouting/impact scores.
 - High ambient noise floors apply explicit attenuation.
 - Hysteresis smoothing prevents rapid alert flickering across boundary frames.
+
+These rules are heuristics tested against unit scenarios; they do not make the classifier or complete product emergency-grade. The measured held-out result is 60.41% accuracy and 0.6192 macro-F1 on the documented test set. Do not claim guaranteed detection, zero false alarms, or suitability as the sole emergency decision-maker.

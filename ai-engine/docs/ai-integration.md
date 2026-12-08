@@ -40,7 +40,7 @@ Every window evaluated by `HushGuardAIService` / `AcousticAnalysisResponse` retu
 | `timestamp` | `string` | RFC 3339 UTC timestamp ending in `Z`. |
 | `model_version` | `string` | Semantic version of the deployed model (`1.0.0`). |
 | `secondary_assessment_required` | `bool` | `true` when an isolated event or `ELEVATED` state awaits temporal verification before alerting. |
-| `should_alert` | `bool` | `true` only when `risk_level` is `HIGH` or `CRITICAL` and confirmed across multiple windows. |
+| `should_alert` | `bool` | `true` only when `risk_level` is `HIGH` or `CRITICAL` and confirmed by multiple non-overlapping verified evidence intervals. |
 | `pipeline_stage` | `enum` | Current stage reached: `DETECT`, `VERIFY`, `ASSESS`, or `ALERT`. |
 | `reasons` | `list[string]` | Human-interpretable rationale for every decision step. |
 
@@ -85,8 +85,13 @@ Per `backend/docs/api-contract.md` and `backend/app/schemas.py` (`EmergencyCreat
 
 When running `hushguard_ai.integration.api:create_app`:
 
-- `GET /health` — Returns service readiness, active inference backend (`onnx` or `pytorch`), and `model_version`.
+- Every route requires `Authorization: Bearer <owner-token>`, including `GET /health`. Tokens are configured in `HUSHGUARD_AI_API_TOKENS` as a JSON object mapping authenticated owner IDs to distinct random secrets. The API derives ownership from the credential and scopes session IDs to that owner. See `docs/security.md` for deployment and rotation guidance.
+- `GET /health` — Returns service readiness, active inference backend (`onnx` or `pytorch`), and `model_version` after authentication.
 - `POST /v1/analyze/waveform` — Analyzes a JSON float waveform (`samples`, `sample_rate`, `session_id`) and updates the session's risk state.
-- `POST /v1/analyze/audio-file` — Analyzes an uploaded WAV/FLAC audio file via multipart form-data.
-- `POST /v1/stream/chunk` — Pushes an arbitrary-length audio chunk into the session's sliding-window ring buffer and returns a list of `AcousticAnalysisResponse` objects for every completed 2.0s window (0.5s hop).
+- `POST /v1/analyze/audio-file` — Analyzes a WAV/FLAC audio file via multipart form-data after checking upload bytes and decoded metadata.
+- `POST /v1/stream/chunk` — Pushes a bounded audio chunk into the session's sliding-window buffer and returns a list of `AcousticAnalysisResponse` objects for every completed 2.0s window (0.5s hop). Overlapping windows are tracked by their evidence intervals and do not count repeatedly toward independent risk confirmation.
 - `POST /v1/stream/reset?session_id=...` — Clears stream buffer and risk hysteresis state for a session.
+
+The service rejects request bodies over 12 MiB, waveform requests longer than 5 seconds, and audio uploads over 10 MiB or 10 decoded seconds. Waveform samples must be finite and within `[-1, 1]`; supported sample rates are 8–96 kHz. A supplied timestamp is only accepted within 30 seconds of server time and is not used as the evaluation time. Sessions are owner-scoped, limited to 128 active sessions per process, and expire after 30 idle minutes. Requests for another owner's session return `404` without changing that owner's state.
+
+These limits and independent-window checks reduce abuse and duplicated evidence. The model remains experimental: its reported held-out accuracy is 60.41%, and it is not validated as emergency-grade or guaranteed to detect events. Preserve the model limitations and dataset rights disclosures in `docs/model-performance.md` and `docs/dataset-documentation.md`.

@@ -13,6 +13,12 @@ DATASET_REVISIONS: dict[str, str] = {
     "ravdess_speech_mirror": "7d9639f0854a3a5d20df2552851abbe9f6493797",
 }
 
+# Pinned archive SHA-256 values for immutable dataset revisions.
+DATASET_ARCHIVE_SHA256: dict[str, str] = {
+    "esc50": "661183a6f53ef04f12c9bd618fed0ddc1713280d6c94a5a5431e844ba6f6a21f",
+    "ravdess_speech_mirror": "cb3f3c132c979d50cf13ac9d28e9451ff8066d16cbf6d47ab827e1616e8b7ee4",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class DatasetSource:

@@ -49,6 +49,11 @@ class AudioStreamProcessor:
         self._window_index = 0
         self.start_time = start_time or datetime.now(timezone.utc)
 
+    @property
+    def total_duration_seconds(self) -> float:
+        """Total accepted mono audio duration for this stream session."""
+        return self._total_samples_consumed / self.sample_rate
+
     def push_chunk(
         self,
         chunk: np.ndarray,
@@ -61,6 +66,10 @@ class AudioStreamProcessor:
         arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
 
         sr = sample_rate or self.sample_rate
+        if sr < 8000 or sr > 96000:
+            raise ValueError("Sample rate must be between 8 kHz and 96 kHz.")
+        if len(arr) / sr > 5.0:
+            raise ValueError("A stream chunk cannot exceed five seconds.")
         if sr != self.sample_rate and len(arr) > 0:
             arr = librosa.resample(arr, orig_sr=sr, target_sr=self.sample_rate).astype(
                 np.float32

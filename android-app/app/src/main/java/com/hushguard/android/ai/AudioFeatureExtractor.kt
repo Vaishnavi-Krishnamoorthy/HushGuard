@@ -131,7 +131,8 @@ object AudioFeatureExtractor {
             val center = frame * hop
             val start = center - nFft / 2
             for (n in 0 until nFft) {
-                val sample = input[reflect(start + n, input.size)].toDouble()
+                val sampleIndex = start + n
+                val sample = if (sampleIndex in input.indices) input[sampleIndex].toDouble() else 0.0
                 val window = 0.5 - 0.5 * cos(2.0 * PI * n / nFft)
                 real[frame][n] = sample * window
             }
@@ -207,7 +208,7 @@ object AudioFeatureExtractor {
         val filters = melFilters()
         val logMel = Array(MEL_BANDS) { DoubleArray(FRAMES) }
         val emphasized = FloatArray(signal.size)
-        if (signal.isNotEmpty()) emphasized[0] = signal[0]
+        if (signal.isNotEmpty()) emphasized[0] = if (signal.size > 1) 2f * signal[0] - signal[1] else signal[0]
         for (i in 1 until signal.size) emphasized[i] = (signal[i] - 0.97f * signal[i - 1])
 
         for (frame in 0 until FRAMES) {
@@ -217,7 +218,9 @@ object AudioFeatureExtractor {
             val imag = DoubleArray(nFft)
             for (n in 0 until windowSize) {
                 val hann = 0.5 - 0.5 * cos(2.0 * PI * n / windowSize)
-                real[n] = emphasized[reflect(start + n, emphasized.size)].toDouble() * hann
+                val sampleIndex = start + n
+                val sample = if (sampleIndex in emphasized.indices) emphasized[sampleIndex].toDouble() else 0.0
+                real[n] = sample * hann
             }
             fft(real, imag, inverse = false)
             val power = DoubleArray(nFft / 2 + 1) { bin -> real[bin] * real[bin] + imag[bin] * imag[bin] }
@@ -384,13 +387,6 @@ object AudioFeatureExtractor {
         val upper = min(lower + 1, sorted.lastIndex)
         val fraction = position - lower
         return sorted[lower] * (1.0 - fraction) + sorted[upper] * fraction
-    }
-
-    private fun reflect(index: Int, size: Int): Int {
-        if (size <= 1) return 0
-        var value = index
-        while (value < 0 || value >= size) value = if (value < 0) -value else 2 * size - 2 - value
-        return value
     }
 
     private fun fft(real: DoubleArray, imag: DoubleArray, inverse: Boolean) {

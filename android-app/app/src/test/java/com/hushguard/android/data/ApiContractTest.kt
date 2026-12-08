@@ -8,6 +8,7 @@ import com.hushguard.android.data.api.DetectionDto
 import com.hushguard.android.data.api.EmergencyCreateRequest
 import com.hushguard.android.data.api.HushGuardApi
 import com.hushguard.android.data.api.LoginRequest
+import com.hushguard.android.data.api.VerifyEmailRequest
 import com.hushguard.android.data.repository.parseCurrentLocationResponse
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -21,6 +22,31 @@ import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
 class ApiContractTest {
+    @Test
+    fun emailVerificationAndResendUseDocumentedAuthenticatedRoutes() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""
+                {"verified":true,"message":"Email verified."}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setResponseCode(202).setBody("""
+                {"status":"sent","message":"Verification email sent."}
+            """.trimIndent()))
+            val api = api(server)
+
+            assertTrue(api.verifyEmail(VerifyEmailRequest("one-time-test-token")).verified)
+            assertEquals("sent", api.resendVerification().status)
+
+            val verify = server.takeRequest()
+            assertEquals("POST", verify.method)
+            assertEquals("/api/v1/auth/verify-email", verify.path)
+            assertEquals(setOf("token"), JsonParser.parseString(verify.body.readUtf8()).asJsonObject.keySet())
+            val resend = server.takeRequest()
+            assertEquals("POST", resend.method)
+            assertEquals("/api/v1/auth/resend-verification", resend.path)
+            assertEquals(0L, resend.body.size)
+        }
+    }
+
     @Test
     fun loginPostsTheDocumentedJsonRequestToAuthEndpoint() = runBlocking {
         MockWebServer().use { server ->

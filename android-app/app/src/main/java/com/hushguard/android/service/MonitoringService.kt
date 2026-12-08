@@ -22,6 +22,7 @@ import com.hushguard.android.HushGuardApplication
 import com.hushguard.android.MainActivity
 import com.hushguard.android.R
 import com.hushguard.android.ai.AudioFeatureExtractor
+import com.hushguard.android.ai.AudioEvidenceTimeline
 import com.hushguard.android.ai.OnnxDistressClassifier
 import com.hushguard.android.ai.RiskAssessment
 import com.hushguard.android.ai.RiskAssessmentEngine
@@ -133,7 +134,10 @@ class MonitoringService : Service() {
                 samplesRead += count
                 if (ring.isFull && samplesRead >= nextWindowSample) {
                     nextWindowSample += AudioFeatureExtractor.HOP_SAMPLES
-                    val prediction = withContext(Dispatchers.Default) { classifier.predict(ring.snapshot()) }
+                    val evidence = AudioEvidenceTimeline.latestWindow(samplesRead)
+                    val prediction = withContext(Dispatchers.Default) {
+                        classifier.predict(ring.snapshot(), evidence.startSample, evidence.endSample)
+                    }
                     lastAssessment = engine.evaluate(prediction)
                     if (lastAssessment.shouldAlert && alertPending.compareAndSet(false, true)) {
                         val assessment = lastAssessment

@@ -19,21 +19,34 @@ data class RiskAssessment(
 class RiskAssessmentEngine {
     private data class Observation(
         val at: Long,
+        val evidenceStartSample: Long,
+        val evidenceEndSample: Long,
         val label: String,
         val confidence: Float,
         val verified: Boolean,
         val benignCounter: Boolean,
         val noiseFloor: Float,
         val rawRms: Float,
+        val hasActivity: Boolean,
+        val nearSilent: Boolean,
+        var episodeId: Long? = null,
     )
 
     private val history = ArrayDeque<Observation>()
+    private var nextEpisodeId = 0L
+    private var activeEpisodeId: Long? = null
+    private var activeEpisodeStartSample: Long? = null
+    private var cessationEvidenceEndSample: Long? = null
     private var previousScore = 0f
     private var previousLevel = "NORMAL"
     private var hysteresisRemaining = 0
 
     fun reset() {
         history.clear()
+        nextEpisodeId = 0L
+        activeEpisodeId = null
+        activeEpisodeStartSample = null
+        cessationEvidenceEndSample = null
         previousScore = 0f
         previousLevel = "NORMAL"
         hysteresisRemaining = 0
@@ -41,20 +54,40 @@ class RiskAssessmentEngine {
 
     fun evaluate(prediction: WindowPrediction): RiskAssessment {
         val now = prediction.timestamp
+        val evidenceStart = prediction.evidenceStartSample
+        val evidenceEnd = prediction.evidenceEndSample
+        require(evidenceStart >= 0L && evidenceEnd > evidenceStart) { "Audio evidence interval is invalid." }
+        require(evidenceEnd - evidenceStart <= AudioFeatureExtractor.WINDOW_SAMPLES) { "Audio evidence exceeds one inference window." }
         while (history.isNotEmpty() && now - history.first().at > HORIZON_MS) history.removeFirst()
         val label = prediction.classification
         val confidence = prediction.confidence
         val prepared = prediction.features.prepared
         val isDistress = label in DISTRESS
-        val verified = !prepared.nearSilent && isDistress && confidence >= MIN_CONFIDENCE
+        val hasActivity = prediction.features.vad.hasActivity
+        val quietWindow = prepared.nearSilent && !hasActivity
+        val verified = !quietWindow && isDistress && confidence >= MIN_CONFIDENCE
         val benignCounter = label in setOf("normal_speech", "laughing") && confidence >= BENIGN_CONFIDENCE
         val snr = prepared.rawRms / max(prepared.noiseFloorRms, 1e-6f)
         val noisy = prepared.noiseFloorRms >= NOISE_FLOOR_HIGH || (snr < 1.8f && prepared.rawRms > 0.01f)
-        history.addLast(Observation(now, label, confidence, verified, benignCounter, prepared.noiseFloorRms, prepared.rawRms))
+        val observation = Observation(
+            at = now,
+            evidenceStartSample = evidenceStart,
+            evidenceEndSample = evidenceEnd,
+            label = label,
+            confidence = confidence,
+            verified = verified,
+            benignCounter = benignCounter,
+            noiseFloor = prepared.noiseFloorRms,
+            rawRms = prepared.rawRms,
+            hasActivity = hasActivity,
+            nearSilent = prepared.nearSilent,
+        )
+        assignEventEpisode(observation)
+        history.addLast(observation)
         while (history.size > 12) history.removeFirst()
 
         val recent = history.toList()
-        val verifiedEvents = recent.filter { it.verified }
+        val verifiedEvents = independentDistressEvents(recent)
         val verifiedClasses = verifiedEvents.map { it.label }
         val verifiedSet = verifiedClasses.toSet()
         val benignCount = recent.count { it.benignCounter }
@@ -123,6 +156,44 @@ class RiskAssessmentEngine {
             secondaryAssessmentRequired = secondary,
             pipelineStage = when { shouldAlert -> "ALERT"; secondary -> "ASSESS"; verified -> "VERIFY"; else -> "DETECT" },
         )
+    }
+
+    /** Uses captured sample positions so inference latency cannot change event boundaries. */
+    private fun assignEventEpisode(observation: Observation) {
+        if (observation.verified) {
+            val activeStart = activeEpisodeStartSample
+            val cessationEnd = cessationEvidenceEndSample
+            val startsAfterEpisode = activeStart != null && observation.evidenceStartSample >= activeStart
+            val startsAfterCessation = cessationEnd != null && startsAfterEpisode &&
+                observation.evidenceStartSample >= cessationEnd && observation.evidenceEndSample > cessationEnd
+
+            if (activeEpisodeId == null || startsAfterCessation) {
+                nextEpisodeId += 1
+                activeEpisodeId = nextEpisodeId
+                activeEpisodeStartSample = observation.evidenceStartSample
+                cessationEvidenceEndSample = null
+            }
+            observation.episodeId = activeEpisodeId
+            return
+        }
+
+        val activeStart = activeEpisodeStartSample
+        if (activeEpisodeId != null && activeStart != null &&
+            observation.nearSilent && !observation.hasActivity &&
+            observation.evidenceStartSample >= activeStart
+        ) {
+            cessationEvidenceEndSample = max(cessationEvidenceEndSample ?: Long.MIN_VALUE, observation.evidenceEndSample)
+        }
+    }
+
+    private fun independentDistressEvents(observations: List<Observation>): List<Observation> {
+        val episodes = linkedMapOf<Long, Observation>()
+        observations.filter { it.verified }.forEach { item ->
+            val episode = item.episodeId ?: return@forEach
+            val previous = episodes[episode]
+            if (previous == null || item.confidence > previous.confidence) episodes[episode] = item
+        }
+        return episodes.values.toList()
     }
 
     private fun levelFor(score: Float): String = when {

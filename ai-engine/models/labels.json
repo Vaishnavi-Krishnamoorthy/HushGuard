@@ -1,0 +1,18 @@
+{
+  "classes": [
+    "normal_speech",
+    "whispering",
+    "shouting",
+    "screaming",
+    "crying",
+    "agitated_speech",
+    "laughing",
+    "sharp_impacts",
+    "door_slamming",
+    "glass_breaking",
+    "background_noise",
+    "vehicle_noise",
+    "silence"
+  ],
+  "model_version": "1.0.0"
+}

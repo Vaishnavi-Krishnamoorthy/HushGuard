@@ -5,12 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
+import pytest
 
 from hushguard_ai.audio.streaming import AudioStreamProcessor
 from hushguard_ai.config import AI_ENGINE_ROOT, EngineConfig
 from hushguard_ai.inference.classifier import AcousticClassifier
 from hushguard_ai.risk.engine import RiskAssessmentEngine
-from tests.conftest import make_harmonic_tone
+from tests.conftest import make_classification_output, make_harmonic_tone
 
 
 def test_streaming_processor_window_and_hop_counts(engine_config: EngineConfig) -> None:
@@ -74,3 +75,72 @@ def test_end_to_end_streaming_with_onnx_and_risk_engine(engine_config: EngineCon
     for res in assessments:
         assert res.classification == "silence"
         assert res.should_alert is False
+
+
+@pytest.mark.parametrize("event", ["screaming", "sharp_impacts", "glass_breaking"])
+def test_streaming_continuous_event_windows_share_one_episode(
+    engine_config: EngineConfig,
+    event: str,
+) -> None:
+    sr = engine_config.audio.sample_rate
+    start = datetime.now(timezone.utc) - timedelta(seconds=4)
+    processor = AudioStreamProcessor(engine_config.audio, start_time=start)
+    risk = RiskAssessmentEngine(engine_config)
+    audio = np.full(4 * sr, 0.2, dtype=np.float32)
+    windows = processor.push_chunk(audio, sample_rate=sr)
+
+    assessments = []
+    for window in windows:
+        end = start + timedelta(seconds=window.end_offset_seconds)
+        assessments.append(
+            risk.evaluate(
+                make_classification_output(event, 0.97),
+                timestamp=end,
+                evidence_start=start + timedelta(seconds=window.start_offset_seconds),
+                evidence_end=end,
+            )
+        )
+
+    assert len(windows) == 5
+    assert all(result.should_alert is False for result in assessments)
+    assert len(risk._independent_distress_events(list(risk._history))) == 1
+
+
+def test_streaming_quiet_boundary_allows_a_new_distress_episode(
+    engine_config: EngineConfig,
+) -> None:
+    sr = engine_config.audio.sample_rate
+    duration = 6
+    start = datetime.now(timezone.utc) - timedelta(seconds=duration)
+    processor = AudioStreamProcessor(engine_config.audio, start_time=start)
+    risk = RiskAssessmentEngine(engine_config)
+    event = np.full(2 * sr, 0.2, dtype=np.float32)
+    quiet = np.zeros(2 * sr, dtype=np.float32)
+    audio = np.concatenate([event, quiet, event])
+
+    windows = []
+    for offset in range(0, len(audio), sr):
+        windows.extend(processor.push_chunk(audio[offset : offset + sr], sample_rate=sr))
+
+    assessments = []
+    for window in windows:
+        end = start + timedelta(seconds=window.end_offset_seconds)
+        window_rms = float(np.sqrt(np.mean(np.square(window.waveform))))
+        if window_rms < 1e-6:
+            prediction = make_classification_output(
+                "silence", 0.98, raw_rms=0.001, has_activity=False, is_near_silent=True
+            )
+        else:
+            prediction = make_classification_output("screaming", 0.97)
+        assessments.append(
+            risk.evaluate(
+                prediction,
+                timestamp=end,
+                evidence_start=start + timedelta(seconds=window.start_offset_seconds),
+                evidence_end=end,
+            )
+        )
+
+    assert len(windows) == 9
+    assert any(result.should_alert for result in assessments)
+    assert len(risk._independent_distress_events(list(risk._history))) == 2

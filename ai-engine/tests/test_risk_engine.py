@@ -10,7 +10,7 @@ from hushguard_ai.risk.engine import RiskAssessmentEngine, RiskLevel
 from tests.conftest import make_classification_output
 
 
-def test_sustained_screaming_escalates_with_non_overlapping_evidence() -> None:
+def test_separate_screaming_episodes_escalate_after_observed_cessation() -> None:
     engine = RiskAssessmentEngine()
     t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
 
@@ -19,14 +19,26 @@ def test_sustained_screaming_escalates_with_non_overlapping_evidence() -> None:
     assert first.secondary_assessment_required is True
     assert first.risk_level == RiskLevel.ELEVATED
 
+    quiet = engine.evaluate(
+        make_classification_output(
+            "silence", 0.95, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
+        timestamp=t0 + timedelta(seconds=4),
+        evidence_start=t0 + timedelta(seconds=2),
+        evidence_end=t0 + timedelta(seconds=4),
+    )
+    assert quiet.should_alert is False
+
     second = engine.evaluate(
         make_classification_output("screaming", 0.92),
-        timestamp=t0 + timedelta(seconds=2),
+        timestamp=t0 + timedelta(seconds=6),
+        evidence_start=t0 + timedelta(seconds=4),
+        evidence_end=t0 + timedelta(seconds=6),
     )
     assert second.risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}
     assert second.should_alert is True
     assert second.pipeline_stage == "ALERT"
-    assert any("Sustained screaming" in r for r in second.reasons)
+    assert any("multiple independent episodes" in r for r in second.reasons)
 
 
 def test_dangerous_event_combinations_escalate_with_independent_evidence() -> None:
@@ -36,9 +48,20 @@ def test_dangerous_event_combinations_escalate_with_independent_evidence() -> No
     r1 = engine.evaluate(make_classification_output("glass_breaking", 0.88), timestamp=t0)
     assert r1.should_alert is False
 
+    engine.evaluate(
+        make_classification_output(
+            "silence", 0.95, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
+        timestamp=t0 + timedelta(seconds=4),
+        evidence_start=t0 + timedelta(seconds=2),
+        evidence_end=t0 + timedelta(seconds=4),
+    )
+
     r2 = engine.evaluate(
         make_classification_output("screaming", 0.89),
-        timestamp=t0 + timedelta(seconds=2),
+        timestamp=t0 + timedelta(seconds=6),
+        evidence_start=t0 + timedelta(seconds=4),
+        evidence_end=t0 + timedelta(seconds=6),
     )
     assert r2.risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}
     assert r2.should_alert is True
@@ -65,10 +88,25 @@ def test_hysteresis_smooths_transient_silence_drop() -> None:
     engine = RiskAssessmentEngine()
     t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
 
-    engine.evaluate(make_classification_output("screaming", 0.91), timestamp=t0)
+    engine.evaluate(
+        make_classification_output("screaming", 0.91),
+        timestamp=t0 + timedelta(seconds=2),
+        evidence_start=t0,
+        evidence_end=t0 + timedelta(seconds=2),
+    )
+    engine.evaluate(
+        make_classification_output(
+            "silence", 0.95, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
+        timestamp=t0 + timedelta(seconds=4),
+        evidence_start=t0 + timedelta(seconds=2),
+        evidence_end=t0 + timedelta(seconds=4),
+    )
     peak = engine.evaluate(
         make_classification_output("screaming", 0.93),
-        timestamp=t0 + timedelta(seconds=2),
+        timestamp=t0 + timedelta(seconds=6),
+        evidence_start=t0 + timedelta(seconds=4),
+        evidence_end=t0 + timedelta(seconds=6),
     )
     assert peak.risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}
 
@@ -76,7 +114,9 @@ def test_hysteresis_smooths_transient_silence_drop() -> None:
         make_classification_output(
             "silence", 0.95, raw_rms=0.001, has_activity=False, is_near_silent=True
         ),
-        timestamp=t0 + timedelta(seconds=3),
+        timestamp=t0 + timedelta(seconds=8),
+        evidence_start=t0 + timedelta(seconds=6),
+        evidence_end=t0 + timedelta(seconds=8),
     )
     assert quiet_next.risk_level != RiskLevel.NORMAL
     assert any("Hysteresis" in r for r in quiet_next.reasons)
@@ -129,25 +169,91 @@ def test_overlapping_windows_of_one_event_do_not_confirm_multiple_events(event: 
     assert all(result.risk_level not in {RiskLevel.HIGH, RiskLevel.CRITICAL} for result in results)
 
 
-def test_distress_in_non_overlapping_evidence_intervals_can_escalate() -> None:
+def test_adjacent_non_overlapping_screaming_windows_remain_one_event() -> None:
+    engine = RiskAssessmentEngine()
+    t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    results = [
+        engine.evaluate(
+            make_classification_output("screaming", 0.96),
+            timestamp=t0 + timedelta(seconds=2 * i + 2),
+            evidence_start=t0 + timedelta(seconds=2 * i),
+            evidence_end=t0 + timedelta(seconds=2 * i + 2),
+        )
+        for i in range(3)
+    ]
+
+    assert all(result.should_alert is False for result in results)
+    assert len(engine._independent_distress_events(list(engine._history))) == 1
+
+
+def test_continuous_sharp_impacts_remain_one_event_across_adjacent_windows() -> None:
+    engine = RiskAssessmentEngine()
+    t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    results = [
+        engine.evaluate(
+            make_classification_output("sharp_impacts", 0.97),
+            timestamp=t0 + timedelta(seconds=2 * i + 2),
+            evidence_start=t0 + timedelta(seconds=2 * i),
+            evidence_end=t0 + timedelta(seconds=2 * i + 2),
+        )
+        for i in range(3)
+    ]
+
+    assert all(result.should_alert is False for result in results)
+    assert len(engine._independent_distress_events(list(engine._history))) == 1
+
+
+def test_distress_class_changes_without_quiet_boundary_remain_one_episode() -> None:
+    engine = RiskAssessmentEngine()
+    t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    results = []
+    for index, event in enumerate(("screaming", "sharp_impacts", "glass_breaking")):
+        start = t0 + timedelta(seconds=2 * index)
+        end = start + timedelta(seconds=2)
+        results.append(
+            engine.evaluate(
+                make_classification_output(event, 0.97),
+                timestamp=end,
+                evidence_start=start,
+                evidence_end=end,
+            )
+        )
+
+    assert all(result.should_alert is False for result in results)
+    assert len(engine._independent_distress_events(list(engine._history))) == 1
+
+
+def test_silence_interval_and_new_onset_create_a_distinct_episode() -> None:
     engine = RiskAssessmentEngine()
     t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
 
     first = engine.evaluate(
-        make_classification_output("screaming", 0.91),
+        make_classification_output("screaming", 0.92),
         timestamp=t0 + timedelta(seconds=2),
         evidence_start=t0,
         evidence_end=t0 + timedelta(seconds=2),
     )
-    second = engine.evaluate(
-        make_classification_output("screaming", 0.93),
+    engine.evaluate(
+        make_classification_output(
+            "silence", 0.98, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
         timestamp=t0 + timedelta(seconds=4),
         evidence_start=t0 + timedelta(seconds=2),
         evidence_end=t0 + timedelta(seconds=4),
     )
+    second = engine.evaluate(
+        make_classification_output("screaming", 0.94),
+        timestamp=t0 + timedelta(seconds=6),
+        evidence_start=t0 + timedelta(seconds=4),
+        evidence_end=t0 + timedelta(seconds=6),
+    )
 
     assert first.should_alert is False
     assert second.should_alert is True
+    assert len(engine._independent_distress_events(list(engine._history))) == 2
 
 
 def test_future_timestamp_is_rejected_without_poisoning_risk_history() -> None:

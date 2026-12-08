@@ -51,6 +51,8 @@ class _WindowObservation:
     noise_floor_rms: float
     raw_dbfs: float
     has_activity: bool
+    near_silent: bool
+    episode_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -80,12 +82,20 @@ class RiskAssessmentEngine:
         self._last_risk_score: float = 0.0
         self._last_risk_level: RiskLevel = RiskLevel.NORMAL
         self._hysteresis_hold_remaining: int = 0
+        self._next_episode_id = 0
+        self._active_episode_id: int | None = None
+        self._active_episode_start: datetime | None = None
+        self._cessation_evidence_end: datetime | None = None
 
     def reset(self) -> None:
         self._history.clear()
         self._last_risk_score = 0.0
         self._last_risk_level = RiskLevel.NORMAL
         self._hysteresis_hold_remaining = 0
+        self._next_episode_id = 0
+        self._active_episode_id = None
+        self._active_episode_start = None
+        self._cessation_evidence_end = None
 
     def _score_to_level(self, score: float) -> RiskLevel:
         th = self.cfg.risk_thresholds
@@ -112,16 +122,55 @@ class RiskAssessmentEngine:
     def _independent_distress_events(
         observations: list[_WindowObservation],
     ) -> list[_WindowObservation]:
-        """Keep verified windows whose audio evidence does not overlap prior evidence."""
-        accepted: list[_WindowObservation] = []
-        latest_end: datetime | None = None
+        """Return one representative per verified acoustic episode, not per window."""
+        episodes: dict[int, list[_WindowObservation]] = {}
         for item in observations:
-            if not item.verified_distress:
+            if not item.verified_distress or item.episode_id is None:
                 continue
-            if latest_end is None or item.evidence_start >= latest_end:
-                accepted.append(item)
-                latest_end = item.evidence_end
-        return accepted
+            episodes.setdefault(item.episode_id, []).append(item)
+        return [
+            max(items, key=lambda item: item.confidence)
+            for items in episodes.values()
+        ]
+
+    def _assign_event_episode(self, observation: _WindowObservation) -> None:
+        """Separate episodes only after a near-silent cessation and a later onset."""
+        if observation.verified_distress:
+            starts_after_episode = (
+                self._active_episode_start is not None
+                and observation.evidence_start >= self._active_episode_start
+            )
+            starts_after_cessation = (
+                self._cessation_evidence_end is not None
+                and starts_after_episode
+                and observation.evidence_end > self._cessation_evidence_end
+            )
+            if self._active_episode_id is None or starts_after_cessation:
+                self._next_episode_id += 1
+                self._active_episode_id = self._next_episode_id
+                self._active_episode_start = observation.evidence_start
+                self._cessation_evidence_end = None
+            observation.episode_id = self._active_episode_id
+            return
+
+        # A full near-silent, non-VAD window is the required acoustic evidence
+        # that the prior event stopped. Mere non-overlap or a class change does
+        # not end an episode. A later distress window must extend past the end
+        # of this quiet interval before it can start another episode.
+        if (
+            self._active_episode_id is not None
+            and self._active_episode_start is not None
+            and observation.near_silent
+            and not observation.has_activity
+            and observation.evidence_start >= self._active_episode_start
+        ):
+            if self._cessation_evidence_end is None:
+                self._cessation_evidence_end = observation.evidence_end
+            else:
+                self._cessation_evidence_end = max(
+                    self._cessation_evidence_end,
+                    observation.evidence_end,
+                )
 
     def evaluate(
         self,
@@ -209,26 +258,37 @@ class RiskAssessmentEngine:
             noise_floor_rms=noise_floor,
             raw_dbfs=prediction.features.raw_dbfs,
             has_activity=has_activity,
+            near_silent=bool(prediction.preprocessed.is_near_silent),
         )
+        previous_episode_ids = {
+            item.episode_id
+            for item in self._history
+            if item.verified_distress and item.episode_id is not None
+        }
+        self._assign_event_episode(obs)
         self._history.append(obs)
 
         # --- Stage 3: ASSESS ---
         recent = list(self._history)
         verified_events = self._independent_distress_events(recent)
-        independent_ids = {id(item) for item in verified_events}
-        if verified_distress and id(obs) not in independent_ids:
+        independent_ids = {item.episode_id for item in verified_events}
+        if verified_distress and obs.episode_id in previous_episode_ids:
             reasons.append(
-                "VERIFY: This distress window overlaps previously assessed audio and is not counted as new evidence."
+                "VERIFY: This distress window belongs to an active acoustic episode; "
+                "a new event requires verified cessation and a later onset."
             )
-        verified_classes = [item.classification for item in verified_events]
-        verified_set = set(verified_classes)
+        episode_classes: dict[int, set[str]] = {}
+        for item in recent:
+            if item.verified_distress and item.episode_id is not None:
+                episode_classes.setdefault(item.episode_id, set()).add(item.classification)
+        verified_set = set().union(*episode_classes.values()) if episode_classes else set()
         benign_count = sum(1 for item in recent if item.is_benign_counter)
 
         # Collect ordered unique recent detected events (prefer verified distress + current class)
         detected_events: list[str] = []
         for item in reversed(recent):
             if (
-                id(item) in independent_ids or item.classification == cls
+                item.episode_id in independent_ids or item.classification == cls
             ) and item.classification not in detected_events:
                 detected_events.append(item.classification)
         if not detected_events:
@@ -270,7 +330,7 @@ class RiskAssessmentEngine:
                 decayed_sum += weight * item.confidence * math.exp(-age / 8.0)
             temporal_bonus = min(0.32, 0.10 * max(0, len(verified_events) - 1) + 0.08 * decayed_sum)
             reasons.append(
-                f"ASSESS: Temporal persistence across {len(verified_events)} verified distress windows "
+                f"ASSESS: Temporal persistence across {len(verified_events)} verified distress episodes "
                 f"(+{temporal_bonus:.2f})."
             )
 
@@ -286,15 +346,18 @@ class RiskAssessmentEngine:
         if "sharp_impacts" in verified_set and (verified_set & vocal_distress):
             combo_bonus = max(combo_bonus, 0.22)
             reasons.append("ASSESS: High-risk combination 'sharp_impacts' + vocal distress (+0.22).")
-        if verified_classes.count("screaming") >= 2:
+        screaming_episode_count = sum("screaming" in classes for classes in episode_classes.values())
+        agitated_episode_count = sum("agitated_speech" in classes for classes in episode_classes.values())
+        crying_episode_count = sum("crying" in classes for classes in episode_classes.values())
+        if screaming_episode_count >= 2:
             combo_bonus = max(combo_bonus, 0.22)
-            reasons.append("ASSESS: Sustained screaming detected across multiple windows (+0.22).")
-        if verified_classes.count("agitated_speech") >= 2 and (
+            reasons.append("ASSESS: Screaming detected across multiple independent episodes (+0.22).")
+        if agitated_episode_count >= 2 and (
             "shouting" in verified_set or "screaming" in verified_set
         ):
             combo_bonus = max(combo_bonus, 0.18)
             reasons.append("ASSESS: Escalating agitated speech and shouting (+0.18).")
-        if verified_classes.count("crying") >= 3 and (
+        if crying_episode_count >= 3 and (
             verified_set & {"whispering", "agitated_speech", "sharp_impacts"}
         ):
             combo_bonus = max(combo_bonus, 0.16)
@@ -349,12 +412,12 @@ class RiskAssessmentEngine:
 
         # Hard safety invariants:
         # 1) Benign current event cannot initiate a new alert if no sustained high-risk distress remains
-        # 2) Single isolated event (1 verified window total) NEVER triggers emergency alert
-        multi_window_confirmed = len(verified_events) >= 2
-        if not multi_window_confirmed and risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}:
+        # 2) One acoustic episode, regardless of window count, cannot trigger an emergency.
+        multi_episode_confirmed = len(verified_events) >= 2
+        if not multi_episode_confirmed and risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}:
             risk_level = RiskLevel.ELEVATED
             final_score = min(final_score, round(self.cfg.risk_thresholds["HIGH"] - 0.01, 4))
-            reasons.append("ASSESS: Held below HIGH pending multi-window confirmation.")
+            reasons.append("ASSESS: Held below HIGH pending confirmation from a distinct event episode.")
 
         self._last_risk_score = final_score
         self._last_risk_level = risk_level
@@ -362,7 +425,7 @@ class RiskAssessmentEngine:
         # --- Stage 4: ALERT ---
         should_alert = (
             risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}
-            and multi_window_confirmed
+            and multi_episode_confirmed
             and (verified_distress or self._hysteresis_hold_remaining > 0)
         )
         secondary_assessment_required = (

@@ -30,7 +30,7 @@ At startup the classifier checks the exact 13-label order, the model version, th
 
 ## Risk assessment safeguards and limitations
 
-Risk confirmation counts only verified evidence intervals that do not overlap earlier distress evidence. Adjacent 2-second windows with 0.5-second hops therefore cannot count the shared audio more than once. Future timestamps cannot keep risk history alive. These safeguards reduce one class of repeated-window false positives; they do not establish event identity perfectly or guarantee an alert is correct.
+Risk confirmation groups distress windows into acoustic episodes. Overlapping or adjacent windows remain one episode regardless of sample-interval overlap. A new episode requires a full near-silent window with no VAD activity after the active episode began, followed by distress evidence extending beyond that cessation interval. A class change or non-overlapping window by itself is not an event boundary. This conservative boundary rule may delay confirmation when audio never becomes quiet; it reduces repeated-window false positives but does not guarantee event identity or alert correctness. Future timestamps cannot keep risk history alive.
 
 The reported held-out result is 60.41% accuracy and 0.6192 macro-F1 over the documented test set. The model has notable class and domain limitations and is **not validated as emergency-grade**. It is not a substitute for emergency services, human judgment, or a tested end-to-end safety process. Do not claim guaranteed detection or absence of false alarms.
 

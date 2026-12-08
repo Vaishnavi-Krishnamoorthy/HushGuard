@@ -92,11 +92,22 @@ def test_backend_client_dispatches_only_on_alert() -> None:
     assert res1.submitted is False
     assert len(captured_requests) == 0
 
-    # Escalate with sustained screaming -> MUST call backend with Bearer token and Idempotency-Key
+    # Two screaming episodes separated by observed quiet -> MUST dispatch with credentials.
     engine.reset()
     engine.evaluate(make_classification_output("screaming", 0.91), timestamp=t0)
+    engine.evaluate(
+        make_classification_output(
+            "silence", 0.98, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
+        timestamp=t0 + timedelta(seconds=4),
+        evidence_start=t0 + timedelta(seconds=2),
+        evidence_end=t0 + timedelta(seconds=4),
+    )
     alert_assessment = engine.evaluate(
-        make_classification_output("screaming", 0.94), timestamp=t0 + timedelta(seconds=2)
+        make_classification_output("screaming", 0.94),
+        timestamp=t0 + timedelta(seconds=6),
+        evidence_start=t0 + timedelta(seconds=4),
+        evidence_end=t0 + timedelta(seconds=6),
     )
     res2 = client.submit_if_alert(alert_assessment, subject_user_id=user_id)
     assert res2.submitted is True

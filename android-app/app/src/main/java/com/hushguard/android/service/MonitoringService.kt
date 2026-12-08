@@ -76,7 +76,7 @@ class MonitoringService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> { stopMonitoring(); stopSelf(); return START_NOT_STICKY }
+            ACTION_STOP -> { stopRequested(startId); return START_NOT_STICKY }
             ACTION_DECISION_SAFE -> { decision?.complete(false); return START_STICKY }
             ACTION_DECISION_SEND -> { decision?.complete(true); return START_STICKY }
             ACTION_EVENT_RESOLVED -> {
@@ -84,12 +84,65 @@ class MonitoringService : Service() {
                 return START_STICKY
             }
         }
+        if (intent?.action != null && intent.action != ACTION_START) return START_NOT_STICKY
         if (monitorJob?.isActive == true) return START_STICKY
         MonitorStateBus.update(MonitorStatus.STARTING, "Loading on-device acoustic model…")
-        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, monitoringNotification(), types)
-        monitorJob = scope.launch { monitorAudio() }
+        monitorJob = scope.launch {
+            try {
+                val repository = (application as HushGuardApplication).graph.repository
+                val microphoneGranted = ContextCompat.checkSelfPermission(
+                    this@MonitoringService,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                val notificationGranted = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+                    this@MonitoringService,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                val canStart = canResumeMicrophoneMonitoring(
+                    monitoringEnabled = repository.monitoringPreference(),
+                    explicitConsent = repository.hasExplicitMicrophoneConsent(),
+                    microphonePermissionGranted = microphoneGranted,
+                    notificationPermissionGranted = notificationGranted,
+                )
+                if (!canStart) {
+                    MonitorStateBus.update(MonitorStatus.OFF, "Monitoring is off. Confirm consent and permissions to start.")
+                    stopSelf(startId)
+                    return@launch
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    ServiceCompat.startForeground(
+                        this@MonitoringService,
+                        NOTIFICATION_ID,
+                        monitoringNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                    )
+                }
+                monitorAudio()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                fail(error.message?.take(120) ?: "Microphone monitoring could not start.")
+            }
+        }
         return START_STICKY
+    }
+
+    private fun stopRequested(startId: Int) {
+        decision?.complete(false)
+        monitorJob?.cancel()
+        monitorJob = null
+        locationJob?.cancel()
+        locationJob = null
+        scope.launch {
+            try {
+                (application as HushGuardApplication).graph.repository.saveMonitoringPreference(false)
+            } finally {
+                MonitorStateBus.update(MonitorStatus.OFF, "Monitoring is off.")
+                manager().cancel(NOTIFICATION_ID)
+                ServiceCompat.stopForeground(this@MonitoringService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
+        }
     }
 
     private suspend fun monitorAudio() {

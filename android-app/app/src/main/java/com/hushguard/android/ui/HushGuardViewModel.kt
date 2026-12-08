@@ -88,6 +88,8 @@ class HushGuardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun logout() = request {
+        repository.saveMonitoringPreference(false)
+        MonitoringService.stop(getApplication())
         repository.logout()
         mutableState.value = HushGuardUiState(route = "onboarding", message = "You have been signed out.")
     }

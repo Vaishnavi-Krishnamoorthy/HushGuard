@@ -73,6 +73,7 @@ interface LocalDao {
 
     @Upsert suspend fun upsertEmergencies(values: List<CachedEmergencyEntity>)
     @Query("DELETE FROM emergency_history WHERE id = :id") suspend fun deleteEmergency(id: String)
+    @Query("DELETE FROM emergency_history") suspend fun clearEmergencies()
 
     @Query("SELECT value FROM app_settings WHERE name = :name LIMIT 1")
     suspend fun setting(name: String): String?

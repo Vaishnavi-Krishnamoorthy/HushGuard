@@ -77,6 +77,7 @@ class HushGuardRepository(
             secureStore.clearSession()
             dao.clearSessionMetadata()
             dao.clearContacts()
+            dao.clearEmergencies()
         }
     }
 
@@ -188,6 +189,11 @@ class HushGuardRepository(
     }
 
     private suspend fun saveUserMetadata(user: UserDto) {
+        val previousUserId = secureStore.get(SecureStore.USER_ID) ?: dao.sessionMetadata()?.userId
+        if (shouldClearAccountCache(previousUserId, user.id)) {
+            dao.clearContacts()
+            dao.clearEmergencies()
+        }
         secureStore.put(SecureStore.USER_ID, user.id)
         secureStore.put(SecureStore.USER_EMAIL, user.email)
         dao.saveSessionMetadata(SessionMetadataEntity(userId = user.id, email = user.email, displayName = user.displayName, emailVerified = user.emailVerified, cachedAtEpochMs = System.currentTimeMillis()))
@@ -218,6 +224,9 @@ class HushGuardRepository(
         location = null, createdAt = value.occurredAt,
     )
 }
+
+internal fun shouldClearAccountCache(previousUserId: String?, nextUserId: String): Boolean =
+    previousUserId != null && previousUserId != nextUserId
 
 internal fun parseCurrentLocationResponse(body: String?): LocationPointDto? {
     if (body.isNullOrBlank()) return null

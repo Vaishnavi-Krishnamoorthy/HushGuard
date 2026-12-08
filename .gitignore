@@ -1,0 +1,13 @@
+# Python & Node
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+
+# Integration secrets & local databases
+.env
+.env.integration
+*.db
+*.sqlite
+data/

@@ -1,0 +1,73 @@
+# Full-system HushGuard integration Compose topology
+# Usage (after all component PRs are merged into main, or with component paths present):
+#   cp .env.integration.example .env.integration
+#   docker compose -f docker-compose.integration.yml --env-file .env.integration up --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hushguard}
+      POSTGRES_USER: ${POSTGRES_USER:-hushguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-postgres-password}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hushguard} -d ${POSTGRES_DB:-hushguard}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    ports:
+      - "5432:5432"
+    volumes:
+      - hushguard_pg_data:/var/lib/postgresql/data
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env.integration
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-hushguard}:${POSTGRES_PASSWORD:-change-me-local-postgres-password}@postgres:5432/${POSTGRES_DB:-hushguard}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - hushguard_evidence_data:/srv/hushguard/data/evidence
+
+  ai-engine:
+    image: python:3.12-slim
+    working_dir: /app/ai-engine
+    volumes:
+      - ./ai-engine:/app/ai-engine
+    env_file:
+      - .env.integration
+    environment:
+      PYTHONPATH: /app/ai-engine/src
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+             uvicorn hushguard_ai.integration.api:create_app --factory --host 0.0.0.0 --port 8001"
+    depends_on:
+      - backend
+    ports:
+      - "8001:8001"
+
+  frontend:
+    image: node:22-alpine
+    working_dir: /app/frontend
+    volumes:
+      - ./frontend:/app/frontend
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+      VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-ws://localhost:8000}
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"
+    depends_on:
+      - backend
+    ports:
+      - "5173:5173"
+
+volumes:
+  hushguard_pg_data:
+  hushguard_evidence_data:

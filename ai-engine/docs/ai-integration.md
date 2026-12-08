@@ -40,7 +40,7 @@ Every window evaluated by `HushGuardAIService` / `AcousticAnalysisResponse` retu
 | `timestamp` | `string` | RFC 3339 UTC timestamp ending in `Z`. |
 | `model_version` | `string` | Semantic version of the deployed model (`1.0.0`). |
 | `secondary_assessment_required` | `bool` | `true` when an isolated event or `ELEVATED` state awaits temporal verification before alerting. |
-| `should_alert` | `bool` | `true` only when `risk_level` is `HIGH` or `CRITICAL` and confirmed by multiple acoustic episodes, each separated by an observed quiet cessation and later distress onset. |
+| `should_alert` | `bool` | `true` only when `risk_level` is `HIGH` or `CRITICAL` and confirmed by multiple acoustic episodes, each separated by observed quiet cessation and distress evidence starting at or after the quiet interval ends. |
 | `pipeline_stage` | `enum` | Current stage reached: `DETECT`, `VERIFY`, `ASSESS`, or `ALERT`. |
 | `reasons` | `list[string]` | Human-interpretable rationale for every decision step. |
 
@@ -89,7 +89,7 @@ When running `hushguard_ai.integration.api:create_app`:
 - `GET /health` — Returns service readiness, active inference backend (`onnx` or `pytorch`), and `model_version` after authentication.
 - `POST /v1/analyze/waveform` — Analyzes a JSON float waveform (`samples`, `sample_rate`, `session_id`) and updates the session's risk state.
 - `POST /v1/analyze/audio-file` — Analyzes a WAV/FLAC audio file via multipart form-data after checking upload bytes and decoded metadata.
-- `POST /v1/stream/chunk` — Pushes a bounded audio chunk into the session's sliding-window buffer and returns a list of `AcousticAnalysisResponse` objects for every completed 2.0s window (0.5s hop). Overlapping and adjacent distress windows remain one acoustic episode. A new confirmation requires a near-silent, no-VAD cessation window followed by later distress evidence.
+- `POST /v1/stream/chunk` — Pushes a bounded audio chunk into the session's sliding-window buffer and returns a list of `AcousticAnalysisResponse` objects for every completed 2.0s window (0.5s hop). Overlapping and adjacent distress windows remain one acoustic episode. A new confirmation requires a near-silent, no-VAD cessation window followed by distress evidence beginning at or after that interval ends.
 - `POST /v1/stream/reset?session_id=...` — Clears stream buffer and risk hysteresis state for a session.
 
 The service rejects request bodies over 12 MiB, waveform requests longer than 5 seconds, and audio uploads over 10 MiB or 10 decoded seconds. Waveform samples must be finite and within `[-1, 1]`; supported sample rates are 8–96 kHz. A supplied timestamp is only accepted within 30 seconds of server time and is not used as the evaluation time. Sessions are owner-scoped, limited to 128 active sessions per process, and expire after 30 idle minutes. Requests for another owner's session return `404` without changing that owner's state.

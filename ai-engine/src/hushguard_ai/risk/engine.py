@@ -143,6 +143,7 @@ class RiskAssessmentEngine:
             starts_after_cessation = (
                 self._cessation_evidence_end is not None
                 and starts_after_episode
+                and observation.evidence_start >= self._cessation_evidence_end
                 and observation.evidence_end > self._cessation_evidence_end
             )
             if self._active_episode_id is None or starts_after_cessation:

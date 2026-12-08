@@ -256,6 +256,35 @@ def test_silence_interval_and_new_onset_create_a_distinct_episode() -> None:
     assert len(engine._independent_distress_events(list(engine._history))) == 2
 
 
+def test_distress_window_overlapping_cessation_cannot_start_new_episode() -> None:
+    engine = RiskAssessmentEngine()
+    t0 = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    engine.evaluate(
+        make_classification_output("screaming", 0.92),
+        timestamp=t0 + timedelta(seconds=2),
+        evidence_start=t0,
+        evidence_end=t0 + timedelta(seconds=2),
+    )
+    engine.evaluate(
+        make_classification_output(
+            "silence", 0.98, raw_rms=0.001, has_activity=False, is_near_silent=True
+        ),
+        timestamp=t0 + timedelta(seconds=4),
+        evidence_start=t0 + timedelta(seconds=2),
+        evidence_end=t0 + timedelta(seconds=4),
+    )
+    overlap = engine.evaluate(
+        make_classification_output("screaming", 0.97),
+        timestamp=t0 + timedelta(seconds=5, milliseconds=500),
+        evidence_start=t0 + timedelta(seconds=3, milliseconds=500),
+        evidence_end=t0 + timedelta(seconds=5, milliseconds=500),
+    )
+
+    assert overlap.should_alert is False
+    assert len(engine._independent_distress_events(list(engine._history))) == 1
+
+
 def test_future_timestamp_is_rejected_without_poisoning_risk_history() -> None:
     engine = RiskAssessmentEngine()
     future = datetime.now(timezone.utc) + timedelta(minutes=5)

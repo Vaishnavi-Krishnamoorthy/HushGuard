@@ -59,7 +59,7 @@ jobs:
           ANDROID_I_WANT_MY_TCG: 'yes'
         with:
           api-level: 35
-          target: google_apis
+          target: aosp_atd
           arch: x86_64
           working-directory: android-app
           script: ./gradlew connectedDebugAndroidTest

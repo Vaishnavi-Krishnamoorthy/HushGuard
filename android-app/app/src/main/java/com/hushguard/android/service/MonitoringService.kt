@@ -15,6 +15,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -26,22 +28,26 @@ import com.hushguard.android.ai.AudioEvidenceTimeline
 import com.hushguard.android.ai.OnnxDistressClassifier
 import com.hushguard.android.ai.RiskAssessment
 import com.hushguard.android.ai.RiskAssessmentEngine
+import com.hushguard.android.ai.SecretPhraseMatcher
+import com.hushguard.android.ai.VoskKeywordRecognizer
 import com.hushguard.android.data.api.CoordinateDto
 import com.hushguard.android.location.DeviceLocationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -64,13 +70,20 @@ object MonitorStateBus {
 class MonitoringService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val alertPending = AtomicBoolean(false)
+    private val keywordResetRequested = AtomicBoolean(false)
     private var monitorJob: Job? = null
     private var locationJob: Job? = null
     @Volatile private var decision: CompletableDeferred<Boolean>? = null
     @Volatile private var activeEventId: String? = null
+    @Volatile private var activeKeywordMatcher: SecretPhraseMatcher? = null
+    @Volatile private var keywordChannelForTesting: Channel<ShortArray>? = null
+    @Volatile private var keywordRecognizerReady: Boolean = false
+    @Volatile private var pauseLiveKeywordMicForTest: Boolean = false
+    @Volatile private var keywordWorkerStageForTest: String = "not_started"
 
     override fun onCreate() {
         super.onCreate()
+        activeInstanceForTesting = this
         createNotificationChannels()
     }
 
@@ -150,13 +163,102 @@ class MonitoringService : Service() {
             fail("Microphone permission is required.")
             return
         }
+        val repository = (application as HushGuardApplication).graph.repository
+        val initialKeywordSettings = repository.currentSecretSosSettings()
+        val keywordMatcher = SecretPhraseMatcher().apply {
+            updatePhrase(if (initialKeywordSettings.isArmed) initialKeywordSettings.configuredPhrase else null)
+        }
+        activeKeywordMatcher = keywordMatcher
+        val keywordChannel = Channel<ShortArray>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val acousticChannel = Channel<AcousticWindow>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        keywordChannelForTesting = keywordChannel
+        var settingsJob: Job? = null
+        var keywordJob: Job? = null
+        var acousticJob: Job? = null
+        val wakeLock = runCatching {
+            getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HushGuard::MicrophoneMonitor")
+                ?.apply { setReferenceCounted(false) }
+        }.getOrNull()
         var classifier: OnnxDistressClassifier? = null
         var recorder: AudioRecord? = null
         try {
+            runCatching { wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
+            var lastWakeRefreshMs = android.os.SystemClock.elapsedRealtime()
             classifier = withContext(Dispatchers.Default) { OnnxDistressClassifier(this@MonitoringService) }
+            val engine = RiskAssessmentEngine()
+            acousticJob = scope.launch(Dispatchers.Default) {
+                val activeClassifier = classifier
+                for (window in acousticChannel) {
+                    val prediction = activeClassifier.predict(window.samples, window.startSample, window.endSample)
+                    val assessment = engine.evaluate(prediction)
+                    if (assessment.shouldAlert && alertPending.compareAndSet(false, true)) {
+                        keywordMatcher.setVerificationInProgress(true)
+                        scope.launch { verifyAndDispatch(EmergencyTrigger.Acoustic(assessment)) }
+                    }
+                    activeEventId?.let { postEmergencyLocationIfAllowed(it) }
+                }
+            }
+            settingsJob = scope.launch {
+                repository.observeSecretSosSettings().collect { settings ->
+                    keywordMatcher.updatePhrase(if (settings.isArmed) settings.configuredPhrase else null)
+                    keywordChannel.trySend(ShortArray(0))
+                }
+            }
+            keywordJob = scope.launch(Dispatchers.Default) {
+                var keywordRecognizer: VoskKeywordRecognizer? = null
+                var voskUnavailable = false
+                keywordWorkerStageForTest = "loop_waiting"
+                try {
+                    for (samples in keywordChannel) {
+                        val settings = repository.observeSecretSosSettings().value
+                        if (!settings.isArmed) {
+                            keywordWorkerStageForTest = "disarmed"
+                            keywordRecognizerReady = false
+                            if (keywordRecognizer != null) {
+                                keywordRecognizer.close()
+                                keywordRecognizer = null
+                            }
+                            voskUnavailable = false
+                            continue
+                        }
+                        if (keywordRecognizer == null && !voskUnavailable) {
+                            keywordWorkerStageForTest = "initializing_vosk"
+                            val initResult = runCatching { VoskKeywordRecognizer(this@MonitoringService) }
+                            keywordRecognizer = initResult.getOrNull()
+                            keywordRecognizerReady = keywordRecognizer != null
+                            keywordWorkerStageForTest = if (keywordRecognizer != null) {
+                                "ready"
+                            } else {
+                                "failed:${initResult.exceptionOrNull()?.javaClass?.simpleName}"
+                            }
+                            if (keywordRecognizer == null) {
+                                voskUnavailable = true
+                                MonitorStateBus.update(
+                                    MonitorStatus.ACTIVE,
+                                    "Microphone active · acoustic model on (voice SOS model unavailable)",
+                                )
+                            }
+                        }
+                        val recognizer = keywordRecognizer ?: continue
+                        if (keywordResetRequested.compareAndSet(true, false)) {
+                            recognizer.reset()
+                        }
+                        if (samples.isEmpty()) continue
+                        val match = recognizer.processPcm16(samples, samples.size, keywordMatcher)
+                        if (match.matched && alertPending.compareAndSet(false, true)) {
+                            keywordMatcher.setVerificationInProgress(true)
+                            scope.launch { verifyAndDispatch(EmergencyTrigger.SecretKeyword) }
+                        }
+                    }
+                } finally {
+                    runCatching { keywordRecognizer?.close() }
+                }
+            }
+
             val minimum = AudioRecord.getMinBufferSize(AudioFeatureExtractor.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0) { "This device cannot record 16 kHz mono audio." }
-            val bufferBytes = max(minimum, AudioFeatureExtractor.HOP_SAMPLES * 2)
+            val bufferBytes = max(minimum, AudioFeatureExtractor.HOP_SAMPLES * 4)
             recorder = AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(AudioFormat.Builder()
@@ -168,35 +270,33 @@ class MonitoringService : Service() {
                 .build()
             check(recorder.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not be initialized." }
             recorder.startRecording()
-            val engine = RiskAssessmentEngine()
             val ring = FloatRing(AudioFeatureExtractor.WINDOW_SAMPLES)
-            val chunk = ShortArray(AudioFeatureExtractor.HOP_SAMPLES)
+            val chunk = ShortArray(AudioFeatureExtractor.HOP_SAMPLES / 2)
             var samplesRead = 0L
             var nextWindowSample = AudioFeatureExtractor.WINDOW_SAMPLES.toLong()
-            var lastAssessment: RiskAssessment? = null
             MonitorStateBus.update(MonitorStatus.ACTIVE, "Microphone active · audio is analyzed on this device")
             updateMonitoringNotification("Microphone active · audio stays on this device")
 
             while (scope.isActive && monitorJob?.isActive == true) {
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                if (nowElapsed - lastWakeRefreshMs >= WAKE_LOCK_REFRESH_MS) {
+                    runCatching { wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
+                    lastWakeRefreshMs = nowElapsed
+                }
                 val count = recorder.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING)
                 if (count == AudioRecord.ERROR_DEAD_OBJECT || count == AudioRecord.ERROR_INVALID_OPERATION || count == AudioRecord.ERROR_BAD_VALUE) {
                     throw IllegalStateException("Microphone read failed ($count).")
                 }
                 if (count <= 0) continue
+                if (!pauseLiveKeywordMicForTest && repository.observeSecretSosSettings().value.isArmed) {
+                    keywordChannel.trySend(chunk.copyOf(count))
+                }
                 for (i in 0 until count) ring.add(chunk[i] / 32768f)
                 samplesRead += count
                 if (ring.isFull && samplesRead >= nextWindowSample) {
                     nextWindowSample += AudioFeatureExtractor.HOP_SAMPLES
                     val evidence = AudioEvidenceTimeline.latestWindow(samplesRead)
-                    val prediction = withContext(Dispatchers.Default) {
-                        classifier.predict(ring.snapshot(), evidence.startSample, evidence.endSample)
-                    }
-                    lastAssessment = engine.evaluate(prediction)
-                    if (lastAssessment.shouldAlert && alertPending.compareAndSet(false, true)) {
-                        val assessment = lastAssessment
-                        scope.launch { verifyAndDispatch(assessment) }
-                    }
-                    activeEventId?.let { postEmergencyLocationIfAllowed(it) }
+                    acousticChannel.trySend(AcousticWindow(ring.snapshot(), evidence.startSample, evidence.endSample))
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -204,18 +304,30 @@ class MonitoringService : Service() {
         } catch (error: Exception) {
             fail(error.message?.take(120) ?: "Audio monitoring stopped unexpectedly.")
         } finally {
+            settingsJob?.cancel()
+            keywordChannel.close()
+            acousticChannel.close()
+            keywordChannelForTesting = null
+            keywordRecognizerReady = false
+            pauseLiveKeywordMicForTest = false
+            withContext(NonCancellable) {
+                keywordJob?.cancelAndJoin()
+                acousticJob?.cancelAndJoin()
+            }
+            activeKeywordMatcher = null
             runCatching { recorder?.stop() }
             recorder?.release()
             classifier?.close()
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             if (MonitorStateBus.status != MonitorStatus.ERROR) MonitorStateBus.update(MonitorStatus.OFF, "Monitoring is off.")
         }
     }
 
-    private suspend fun verifyAndDispatch(assessment: RiskAssessment) {
+    private suspend fun verifyAndDispatch(trigger: EmergencyTrigger) {
         try {
             val pending = CompletableDeferred<Boolean>()
             decision = pending
-            postEmergencyVerification(assessment)
+            postEmergencyVerification(trigger)
             val send = withTimeoutOrNull(VERIFICATION_WINDOW_MS) { pending.await() } ?: true
             cancelEmergencyVerification()
             if (!send) {
@@ -225,7 +337,7 @@ class MonitoringService : Service() {
             val app = application as HushGuardApplication
             val repository = app.graph.repository
             val location = runCatching { currentCoordinate(repository, null) }.getOrNull()
-            val event = repository.createAiEmergency(assessment.toDetection(), location)
+            val event = repository.createAiEmergency(trigger.toDetection(), location)
             activeEventId = event.id
             if (location != null) beginLocationUpdates(event.id)
             showEmergencySent("Emergency event sent to HushGuard. Check event status for contact delivery.")
@@ -234,19 +346,11 @@ class MonitoringService : Service() {
             MonitorStateBus.update(MonitorStatus.ACTIVE, "Alert delivery failed · monitoring continues")
         } finally {
             decision = null
+            activeKeywordMatcher?.setVerificationInProgress(false)
+            keywordResetRequested.set(true)
             alertPending.set(false)
         }
     }
-
-    private fun RiskAssessment.toDetection() = com.hushguard.android.data.api.DetectionDto(
-        timestamp = Instant.ofEpochMilli(System.currentTimeMillis()).toString(),
-        classification = classification,
-        confidence = confidence,
-        riskScore = riskScore,
-        riskLevel = riskLevel,
-        events = detectedEvents.ifEmpty { listOf(classification) },
-        modelVersion = AudioFeatureExtractor.MODEL_VERSION,
-    )
 
     private suspend fun currentCoordinate(repository: com.hushguard.android.data.repository.HushGuardRepository, eventId: String?): CoordinateDto? {
         if (!hasLocationPermission()) return null
@@ -285,11 +389,11 @@ class MonitoringService : Service() {
         beginLocationUpdates(eventId)
     }
 
-    private fun postEmergencyVerification(assessment: RiskAssessment) {
+    private fun postEmergencyVerification(trigger: EmergencyTrigger) {
         val notification = NotificationCompat.Builder(this, EMERGENCY_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("Distress pattern needs confirmation")
-            .setContentText("${assessment.riskLevel} · ${assessment.detectedEvents.joinToString().take(90)}. Sending in 15 seconds unless cancelled.")
+            .setContentTitle(trigger.verificationTitle())
+            .setContentText(trigger.verificationMessage())
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setSilent(true)
@@ -377,12 +481,46 @@ class MonitoringService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstanceForTesting === this) activeInstanceForTesting = null
         stopMonitoring()
         scope.cancel()
         super.onDestroy()
     }
 
+    @VisibleForTesting
+    internal fun isKeywordRecognizerReadyForTest(): Boolean = keywordRecognizerReady
+
+    @VisibleForTesting
+    internal fun keywordWorkerStageForTest(): String = keywordWorkerStageForTest
+
+    @VisibleForTesting
+    internal fun isAlertPendingForTest(): Boolean = alertPending.get()
+
+    @VisibleForTesting
+    internal fun feedKeywordAudioForTest(samples: ShortArray) {
+        pauseLiveKeywordMicForTest = true
+        val chunkSize = AudioFeatureExtractor.HOP_SAMPLES / 2
+        var offset = 0
+        while (offset < samples.size) {
+            val end = minOf(samples.size, offset + chunkSize)
+            keywordChannelForTesting?.trySend(samples.copyOfRange(offset, end))
+            offset = end
+        }
+    }
+
+    @VisibleForTesting
+    internal fun resetKeywordMatcherForTest() {
+        activeKeywordMatcher?.clearCooldownForTest()
+        keywordResetRequested.set(true)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private class AcousticWindow(
+        val samples: FloatArray,
+        val startSample: Long,
+        val endSample: Long,
+    )
 
     private class FloatRing(private val capacity: Int) {
         private val values = FloatArray(capacity)
@@ -410,6 +548,12 @@ class MonitoringService : Service() {
         private const val NOTIFICATION_ID = 4100
         private const val EMERGENCY_NOTIFICATION_ID = 4101
         private const val VERIFICATION_WINDOW_MS = 15_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val WAKE_LOCK_REFRESH_MS = 20 * 60 * 1000L
+
+        @Volatile
+        @VisibleForTesting
+        internal var activeInstanceForTesting: MonitoringService? = null
 
         fun start(context: Context) {
             val intent = Intent(context, MonitoringService::class.java).setAction(ACTION_START)

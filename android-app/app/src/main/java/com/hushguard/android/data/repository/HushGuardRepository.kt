@@ -2,6 +2,7 @@ package com.hushguard.android.data.repository
 
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.hushguard.android.ai.SecretPhrasePolicy
 import com.hushguard.android.data.api.AuthTokenResponse
 import com.hushguard.android.data.api.CancelEmergencyRequest
 import com.hushguard.android.data.api.ConsentDto
@@ -37,6 +38,9 @@ import com.hushguard.android.data.local.LocalDao
 import com.hushguard.android.data.local.SessionMetadataEntity
 import com.hushguard.android.data.security.SecureStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import retrofit2.HttpException
@@ -49,11 +53,24 @@ class HushGuardRepository(
     private val secureStore: SecureStore,
 ) {
     private val gson = Gson()
+    private val secretSosState by lazy { MutableStateFlow(readSecretSosSettings()) }
 
-    suspend fun register(email: String, password: String, displayName: String): UserDto {
+    data class RegistrationResult(val user: UserDto, val verificationEmailStatus: String?, val verificationEmailMessage: String?)
+
+    data class SecretSosSettings(
+        val enabled: Boolean,
+        val configuredPhrase: String?,
+    ) {
+        val phraseConfigured: Boolean get() = !configuredPhrase.isNullOrBlank()
+        val wordCount: Int get() = configuredPhrase?.split(' ')?.count { it.isNotBlank() } ?: 0
+        val isArmed: Boolean get() = enabled && phraseConfigured
+    }
+
+    suspend fun register(email: String, password: String, displayName: String): RegistrationResult {
         val result = api.register(RegisterRequest(email.trim(), password, displayName.trim()))
         saveSession(result)
-        return result.user ?: fetchAndSaveUser()
+        val user = result.user ?: fetchAndSaveUser()
+        return RegistrationResult(user, result.verificationEmailStatus, result.verificationEmailMessage)
     }
 
     suspend fun login(email: String, password: String): UserDto {
@@ -176,6 +193,42 @@ class HushGuardRepository(
     suspend fun hasExplicitMicrophoneConsent(): Boolean = dao.setting("microphone_consent") == "true"
     suspend fun isAuthenticated(): Boolean = !secureStore.get(SecureStore.ACCESS_TOKEN).isNullOrBlank()
 
+    fun observeSecretSosSettings(): StateFlow<SecretSosSettings> = secretSosState.asStateFlow()
+
+    fun currentSecretSosSettings(): SecretSosSettings = readSecretSosSettings().also { secretSosState.value = it }
+
+    fun saveSecretSosPhrase(rawPhrase: String): SecretPhrasePolicy.ValidationResult {
+        val validation = SecretPhrasePolicy.validate(rawPhrase)
+        if (!validation.isValid) return validation
+        val normalized = validation.normalizedPhrase!!
+        secureStore.put(SecureStore.SECRET_SOS_PHRASE, normalized)
+        val roundTripped = secureStore.get(SecureStore.SECRET_SOS_PHRASE)
+        val enabled = secureStore.get(SecureStore.SECRET_SOS_ENABLED) == "true"
+        secretSosState.value = SecretSosSettings(enabled = enabled, configuredPhrase = roundTripped)
+        return validation
+    }
+
+    fun setSecretSosEnabled(enabled: Boolean) {
+        val current = readSecretSosSettings()
+        if (enabled) {
+            require(current.phraseConfigured) { "Save a valid 2–4 word secret phrase before enabling keyword detection." }
+        }
+        secureStore.put(SecureStore.SECRET_SOS_ENABLED, enabled.toString())
+        secretSosState.value = current.copy(enabled = enabled)
+    }
+
+    fun clearSecretSosPhrase() {
+        secureStore.clearSecretSos()
+        secretSosState.value = SecretSosSettings(enabled = false, configuredPhrase = null)
+    }
+
+    private fun readSecretSosSettings(): SecretSosSettings {
+        val storedPhrase = secureStore.get(SecureStore.SECRET_SOS_PHRASE)
+        val validPhrase = storedPhrase?.let { SecretPhrasePolicy.validate(it) }?.takeIf { it.isValid }?.normalizedPhrase
+        val enabled = validPhrase != null && secureStore.get(SecureStore.SECRET_SOS_ENABLED) == "true"
+        return SecretSosSettings(enabled = enabled, configuredPhrase = validPhrase)
+    }
+
     private suspend fun saveSession(pair: AuthTokenResponse) {
         secureStore.put(SecureStore.ACCESS_TOKEN, pair.accessToken)
         secureStore.put(SecureStore.REFRESH_TOKEN, pair.refreshToken)
@@ -193,6 +246,7 @@ class HushGuardRepository(
         if (shouldClearAccountCache(previousUserId, user.id)) {
             dao.clearContacts()
             dao.clearEmergencies()
+            clearSecretSosPhrase()
         }
         secureStore.put(SecureStore.USER_ID, user.id)
         secureStore.put(SecureStore.USER_EMAIL, user.email)

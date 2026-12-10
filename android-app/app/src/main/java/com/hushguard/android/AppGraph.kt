@@ -1,6 +1,7 @@
 package com.hushguard.android
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.hushguard.android.data.api.ApiFactory
 import com.hushguard.android.data.local.LocalDatabase
 import com.hushguard.android.data.repository.HushGuardRepository
@@ -12,7 +13,12 @@ class AppGraph(context: Context) {
     val secureStore by lazy { SecureStore(appContext) }
     val database by lazy { LocalDatabase.open(appContext, secureStore.databasePassphrase()) }
     val api by lazy { ApiFactory.create(secureStore) }
-    val repository by lazy { HushGuardRepository(api, database.dao(), secureStore) }
+    private val defaultRepository by lazy { HushGuardRepository(api, database.dao(), secureStore) }
+    @Volatile
+    @VisibleForTesting
+    internal var repositoryOverride: HushGuardRepository? = null
+    val repository: HushGuardRepository
+        get() = repositoryOverride ?: defaultRepository
     val locationProvider by lazy { DeviceLocationProvider(appContext) }
 }
 

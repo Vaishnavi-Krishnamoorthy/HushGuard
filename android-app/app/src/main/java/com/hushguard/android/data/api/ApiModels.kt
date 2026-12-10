@@ -16,6 +16,8 @@ data class AuthTokenResponse(
     @SerializedName("token_type") val tokenType: String,
     @SerializedName("expires_in") val expiresIn: Int,
     @SerializedName("user") val user: UserDto? = null,
+    @SerializedName("verification_email_status") val verificationEmailStatus: String? = null,
+    @SerializedName("verification_email_message") val verificationEmailMessage: String? = null,
 )
 
 data class RegisterRequest(val email: String, val password: String, @SerializedName("display_name") val displayName: String)

@@ -1,4 +1,7 @@
+import java.io.File
 import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 
 plugins {
     id("com.android.application")
@@ -27,7 +30,7 @@ android {
 
     buildTypes {
         debug {
-            val url = configuredApiBaseUrl ?: "http://10.0.2.2:8000/"
+            val url = configuredApiBaseUrl ?: "http://localhost:8000/"
             require(url.endsWith("/")) { "hushguardApiBaseUrl must end with /" }
             val parsedUrl = runCatching { URI(url) }.getOrNull()
             val localDebugUrl = parsedUrl?.scheme == "http" && parsedUrl.host in setOf("10.0.2.2", "localhost")
@@ -67,6 +70,89 @@ android {
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     }
+
+    sourceSets {
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/vosk-assets"))
+    }
+}
+
+val voskModelName = "vosk-model-small-en-us-0.15"
+val voskModelUrl = "https://alphacephei.com/vosk/models/$voskModelName.zip"
+val voskModelSha256 = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+val voskCacheZip = rootProject.layout.projectDirectory.file(".gradle/vosk-cache/$voskModelName.zip").asFile
+val voskAssetsOutputDir = layout.buildDirectory.dir("generated/vosk-assets").get().asFile
+
+fun sha256Hex(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+val prepareVoskModel by tasks.registering {
+    description = "Downloads, verifies, and unpacks the offline Vosk small English model into generated assets."
+    outputs.dir(File(voskAssetsOutputDir, voskModelName))
+    doLast {
+        val marker = File(voskAssetsOutputDir, "$voskModelName/.ready")
+        if (marker.exists() && marker.readText().trim() == voskModelSha256) {
+            return@doLast
+        }
+        voskCacheZip.parentFile.mkdirs()
+        if (!voskCacheZip.exists() || sha256Hex(voskCacheZip) != voskModelSha256) {
+            voskCacheZip.delete()
+            logger.lifecycle("Downloading $voskModelName from $voskModelUrl ...")
+            URI(voskModelUrl).toURL().openStream().use { input ->
+                voskCacheZip.outputStream().use { output -> input.copyTo(output) }
+            }
+            val actualHash = sha256Hex(voskCacheZip)
+            check(actualHash == voskModelSha256) {
+                voskCacheZip.delete()
+                "Downloaded Vosk model SHA-256 mismatch: expected $voskModelSha256, got $actualHash"
+            }
+        }
+        val targetModelDir = File(voskAssetsOutputDir, voskModelName)
+        targetModelDir.deleteRecursively()
+        voskAssetsOutputDir.mkdirs()
+        ZipInputStream(voskCacheZip.inputStream().buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val outFile = File(voskAssetsOutputDir, entry.name)
+                check(outFile.canonicalPath.startsWith(voskAssetsOutputDir.canonicalPath + File.separator)) {
+                    "Unexpected zip entry path: ${entry.name}"
+                }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { out -> zip.copyTo(out) }
+                }
+                zip.closeEntry()
+            }
+        }
+        check(File(targetModelDir, "am/final.mdl").exists()) {
+            "Unpacked Vosk model is missing am/final.mdl"
+        }
+        marker.writeText(voskModelSha256)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(prepareVoskModel)
+}
+
+tasks.configureEach {
+    if ((name.startsWith("merge") && name.endsWith("Assets")) ||
+        (name.startsWith("generate") && name.endsWith("LintReportModel")) ||
+        name.startsWith("lintAnalyze")
+    ) {
+        dependsOn(prepareVoskModel)
+    }
 }
 
 dependencies {
@@ -98,7 +184,10 @@ dependencies {
     implementation("net.zetetic:sqlcipher-android:4.20.0@aar")
 
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
     implementation("com.google.android.gms:play-services-location:21.4.0")
+    implementation("com.googlecode.libphonenumber:libphonenumber:9.0.45")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-messaging")
 
@@ -109,6 +198,7 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.08.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }

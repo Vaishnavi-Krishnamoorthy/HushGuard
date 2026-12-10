@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,6 +52,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,10 +98,18 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun HushGuardApp(vm: HushGuardViewModel = viewModel()) {
+fun HushGuardApp(vm: HushGuardViewModel = viewModel(), verificationLinkToken: String? = null, onVerificationLinkHandled: () -> Unit = {}) {
     val state by vm.state.collectAsState()
     val nav = rememberNavController()
     LaunchedEffect(Unit) { vm.bootstrap() }
+    val verificationLinkCoordinator = remember(vm) {
+        EmailVerificationLinkCoordinator(vm.state) { token -> vm.verifyEmailFromLink(token) }
+    }
+    LaunchedEffect(verificationLinkToken, verificationLinkCoordinator) {
+        val token = verificationLinkToken ?: return@LaunchedEffect
+        verificationLinkCoordinator.handle(token)
+        onVerificationLinkHandled()
+    }
     LaunchedEffect(state.route) {
         if (state.route != "splash" && nav.currentDestination?.route != state.route) {
             nav.navigate(state.route) {
@@ -112,7 +124,7 @@ fun HushGuardApp(vm: HushGuardViewModel = viewModel()) {
         composable("onboarding") { OnboardingScreen(state, vm, nav) }
         composable("login") { LoginScreen(state, vm, nav) }
         composable("register") { RegisterScreen(state, vm, nav) }
-        composable("verify") { VerifyEmailScreen(state, vm) }
+        composable("verify") { VerifyEmailScreen(state, vm, nav) }
         composable("home") { HomeScreen(state, vm, nav) }
         composable("protection") { ProtectionScreen(state, vm, nav) }
         composable("emergency") { EmergencyScreen(state, vm, nav) }
@@ -178,20 +190,24 @@ private fun RegisterScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav:
         Field("Email", email, { email = it }, keyboard = KeyboardType.Email)
         Field("Password · 12–128 characters", password, { password = it }, password = true)
         Text("Use a unique password with at least three character types. The backend enforces its password policy.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Registration sends a one-time email verification link. You can also enter the token manually if the link cannot open HushGuard.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Button(onClick = { vm.register(email, password, name) }, enabled = !state.busy && name.isNotBlank() && email.isNotBlank() && password.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "Creating…" else "Create account") }
         PageMessage(state)
     }
 }
 
 @Composable
-private fun VerifyEmailScreen(state: HushGuardUiState, vm: HushGuardViewModel) {
-    var token by rememberSaveable { mutableStateOf("") }
+private fun VerifyEmailScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav: NavHostController) {
+    var token by rememberSaveable(state.verificationToken) { mutableStateOf(state.verificationToken.orEmpty()) }
     Page("Verify email", state, null) {
         Text("Check your inbox", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        Text("Enter the one-time token from the HushGuard email. It expires after 30 minutes and can only be used once.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Tap the verification link in your email to verify automatically. If the link does not open HushGuard, enter its one-time token below. The link expires at the time shown in the email and can only be used once.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Field("Verification token", token, { token = it })
         Button(onClick = { vm.verifyEmail(token) }, enabled = !state.busy && token.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Verify email") }
         OutlinedButton(onClick = vm::resendVerification, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Resend verification email") }
+        if (state.verificationToken != null) {
+            OutlinedButton(onClick = { nav.navigate("login") }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Sign in to verify this email") }
+        }
         PageMessage(state)
     }
 }
@@ -226,6 +242,7 @@ private fun ProtectionScreen(state: HushGuardUiState, vm: HushGuardViewModel, na
     var consent by rememberSaveable { mutableStateOf(false) }
     var permissionError by rememberSaveable { mutableStateOf<String?>(null) }
     val monitorState = rememberMonitorState()
+    LaunchedEffect(Unit) { vm.loadProtectionSettings() }
     val requestPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val microphone = result[Manifest.permission.RECORD_AUDIO] == true || androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val notifications = Build.VERSION.SDK_INT < 33 || result[Manifest.permission.POST_NOTIFICATIONS] == true || androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -248,10 +265,85 @@ private fun ProtectionScreen(state: HushGuardUiState, vm: HushGuardViewModel, na
                 }
             }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Start protection") }
         }
+        SecretSosSettingsCard(state, vm)
         OutlinedButton(onClick = { openAppSettings(context) }, modifier = Modifier.fillMaxWidth()) { Text("Manage Android permissions") }
         Text("Background microphone access is only used by the visible foreground service started from this screen. Android shows a persistent notification with a stop action.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Text(permissionError ?: "", color = MaterialTheme.colorScheme.error)
         PageMessage(state)
+    }
+}
+
+@Composable
+private fun SecretSosSettingsCard(state: HushGuardUiState, vm: HushGuardViewModel) {
+    var phraseInput by remember { mutableStateOf("") }
+    var showPhrase by remember { mutableStateOf(false) }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Secret SOS keyword (offline)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Speak your private 2–4 word phrase while protection is active to start the 15-second emergency verification countdown. Speech recognition runs on-device via Vosk; your phrase and transcripts are never logged or uploaded.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                if (state.secretSosPhraseConfigured) {
+                    val statusLabel = if (state.secretSosEnabled) "Armed" else "Disabled"
+                    "Status: $statusLabel · ${state.secretSosWordCount}-word phrase stored encrypted (hidden)"
+                } else {
+                    "Status: Not configured · save a 2–4 word phrase first"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.secretSosEnabled && state.secretSosPhraseConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enable keyword detection", fontWeight = FontWeight.Medium)
+                    Text("Uses the same active microphone stream", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = state.secretSosEnabled,
+                    enabled = !state.busy && (state.secretSosPhraseConfigured || state.secretSosEnabled),
+                    onCheckedChange = { vm.setSecretSosEnabled(it) },
+                )
+            }
+            OutlinedTextField(
+                value = phraseInput,
+                onValueChange = { phraseInput = it },
+                label = { Text(if (state.secretSosPhraseConfigured) "Update secret phrase (2–4 words)" else "Secret phrase (2–4 words)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                visualTransformation = if (showPhrase) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPhrase = !showPhrase }) {
+                        Icon(
+                            imageVector = if (showPhrase) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showPhrase) "Hide secret phrase" else "Show secret phrase",
+                        )
+                    }
+                },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        vm.saveSecretSosPhrase(phraseInput) {
+                            phraseInput = ""
+                            showPhrase = false
+                        }
+                    },
+                    enabled = !state.busy && phraseInput.isNotBlank(),
+                ) { Text("Save phrase") }
+                if (state.secretSosPhraseConfigured) {
+                    OutlinedButton(
+                        onClick = {
+                            phraseInput = ""
+                            showPhrase = false
+                            vm.clearSecretSosPhrase()
+                        },
+                        enabled = !state.busy,
+                    ) { Text("Remove") }
+                }
+            }
+        }
     }
 }
 
@@ -301,9 +393,9 @@ private fun ContactsScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav:
     var verifyCode by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.loadContacts() }
     Page("Trusted contacts", state, { nav.popBackStack() }) {
-        Text("Contacts are synchronized with the backend. A channel must be verified before the backend can deliver alerts.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Enter a 10-digit Indian mobile number or choose another country code. SMS and email alerts are sent only after the contact verifies each selected channel.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick = { editor = null; showEditor = true }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Add, null); Spacer(Modifier.width(8.dp)); Text("Add contact") }
-        if (state.contacts.isEmpty()) InfoCard("No contacts yet", "Add a trusted contact and verify their email or phone channel.")
+        if (state.contacts.isEmpty()) InfoCard("No contacts yet", "Add a trusted contact, choose SMS and/or email, then ask them to verify each selected channel.")
         state.contacts.forEach { contact ->
             ContactCard(
                 contact,
@@ -336,25 +428,56 @@ private fun ContactsScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav:
 @Composable
 private fun ContactEditorDialog(contact: ContactDto?, onDismiss: () -> Unit, onSave: (String, String?, String?, String?, List<String>) -> Unit) {
     var name by rememberSaveable(contact?.id) { mutableStateOf(contact?.displayName.orEmpty()) }
-    var phone by rememberSaveable(contact?.id) { mutableStateOf(contact?.phoneNumberE164.orEmpty()) }
+    val initialPhone = remember(contact?.id) { PhoneNumberFormatter.fromE164(contact?.phoneNumberE164) }
+    var countryRegion by rememberSaveable(contact?.id) { mutableStateOf(initialPhone.country.regionCode) }
+    var phone by rememberSaveable(contact?.id) { mutableStateOf(initialPhone.nationalNumber) }
     var email by rememberSaveable(contact?.id) { mutableStateOf(contact?.email.orEmpty()) }
     var relation by rememberSaveable(contact?.id) { mutableStateOf(contact?.relationship.orEmpty()) }
     var sms by rememberSaveable(contact?.id) { mutableStateOf("sms" in contact?.notificationChannels.orEmpty()) }
     var emailChannel by rememberSaveable(contact?.id) { mutableStateOf("email" in contact?.notificationChannels.orEmpty()) }
-    var push by rememberSaveable(contact?.id) { mutableStateOf("push" in contact?.notificationChannels.orEmpty()) }
+    var showValidation by rememberSaveable(contact?.id) { mutableStateOf(false) }
+    var formError by rememberSaveable(contact?.id) { mutableStateOf<String?>(null) }
+    val country = PhoneNumberFormatter.countries.firstOrNull { it.regionCode == countryRegion } ?: PhoneNumberFormatter.defaultCountry
+    val phoneResult = PhoneNumberFormatter.normalize(country, phone)
+    val emailError = if (email.isNotBlank() && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) "Enter a valid email address." else null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (contact == null) "Add trusted contact" else "Edit trusted contact") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Field("Name", name, { name = it })
-            Field("Phone · E.164", phone, { phone = it }, keyboard = KeyboardType.Phone)
+            PhoneNumberField(
+                country = country,
+                phone = phone,
+                onCountryChange = { countryRegion = it.regionCode },
+                onPhoneChange = { phone = it },
+                error = if (showValidation) phoneResult.error else null,
+            )
+            Text("India (+91) is selected by default. Choose a country and enter its national number; valid numbers are saved in E.164 format.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Field("Email", email, { email = it }, keyboard = KeyboardType.Email)
+            if (showValidation && emailError != null) Text(emailError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Field("Relationship", relation, { relation = it })
             ConsentCheck("SMS", sms) { sms = it }
             ConsentCheck("Email", emailChannel) { emailChannel = it }
-            ConsentCheck("Push (backend currently does not support contact push)", push) { push = it }
+            Text("SMS requires a phone number; Email requires an email address. The contact must verify each selected channel before alerts can be delivered.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (showValidation) formError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         } },
-        confirmButton = { TextButton(onClick = { onSave(name, phone, email, relation, buildList { if (sms) add("sms"); if (emailChannel) add("email"); if (push) add("push") }) }, enabled = name.isNotBlank() && (phone.isNotBlank() || email.isNotBlank())) { Text("Save") } },
+        confirmButton = { TextButton(onClick = {
+            showValidation = true
+            val validationError = when {
+                name.isBlank() -> "Enter a name for this contact."
+                phone.isBlank() && email.isBlank() -> "Add at least a phone number or email address."
+                phoneResult.error != null -> null
+                emailError != null -> null
+                sms && phoneResult.e164 == null -> "Add a valid phone number to enable SMS."
+                emailChannel && email.isBlank() -> "Add an email address to enable email alerts."
+                sms.not() && emailChannel.not() -> "Choose SMS, Email, or both for this contact."
+                else -> null
+            }
+            formError = validationError
+            if (validationError == null && phoneResult.error == null && emailError == null && name.isNotBlank()) {
+                onSave(name.trim(), phoneResult.e164, email.trim().takeIf(String::isNotBlank), relation.trim().takeIf(String::isNotBlank), buildList { if (sms) add("sms"); if (emailChannel) add("email") })
+            }
+        }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -482,13 +605,22 @@ private fun HistoryScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav: 
 private fun ProfileScreen(state: HushGuardUiState, vm: HushGuardViewModel, nav: NavHostController) {
     LaunchedEffect(Unit) { vm.loadProfile() }
     var name by rememberSaveable(state.profile?.displayName) { mutableStateOf(state.profile?.displayName.orEmpty()) }
-    var phone by rememberSaveable(state.profile?.phoneNumberE164) { mutableStateOf(state.profile?.phoneNumberE164.orEmpty()) }
+    val initialPhone = remember(state.profile?.phoneNumberE164) { PhoneNumberFormatter.fromE164(state.profile?.phoneNumberE164) }
+    var countryRegion by rememberSaveable(state.profile?.phoneNumberE164) { mutableStateOf(initialPhone.country.regionCode) }
+    var phone by rememberSaveable(state.profile?.phoneNumberE164) { mutableStateOf(initialPhone.nationalNumber) }
+    var showPhoneValidation by rememberSaveable { mutableStateOf(false) }
+    val country = PhoneNumberFormatter.countries.firstOrNull { it.regionCode == countryRegion } ?: PhoneNumberFormatter.defaultCountry
+    val phoneResult = PhoneNumberFormatter.normalize(country, phone)
     Page("Profile", state, { nav.popBackStack() }) {
         Text(state.user?.email ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Email verified: ${state.user?.emailVerified ?: false}")
         Field("Display name", name, { name = it })
-        Field("Phone · E.164", phone, { phone = it }, keyboard = KeyboardType.Phone)
-        Button(onClick = { vm.saveProfile(name, phone) }, enabled = !state.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save profile") }
+        PhoneNumberField(country, phone, { countryRegion = it.regionCode }, { phone = it }, if (showPhoneValidation) phoneResult.error else null)
+        Text("India (+91) is selected by default. Choose a country and enter its national number; valid numbers are saved in E.164 format.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Button(onClick = {
+            showPhoneValidation = true
+            if (phoneResult.error == null && name.isNotBlank()) vm.saveProfile(name, phoneResult.e164)
+        }, enabled = !state.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save profile") }
         PageMessage(state)
     }
 }
@@ -570,6 +702,43 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit, keyb
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
     )
+}
+
+@Composable
+private fun PhoneNumberField(
+    country: PhoneCountry,
+    phone: String,
+    onCountryChange: (PhoneCountry) -> Unit,
+    onPhoneChange: (String) -> Unit,
+    error: String? = null,
+) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.width(112.dp)) {
+            Text("Country code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) { Text(country.callingCode) }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    PhoneNumberFormatter.countries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text("${option.name} (${option.callingCode})") },
+                            onClick = { expanded = false; onCountryChange(option) },
+                        )
+                    }
+                }
+            }
+        }
+        OutlinedTextField(
+            value = phone,
+            onValueChange = onPhoneChange,
+            label = { Text("Mobile number") },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            isError = error != null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+        )
+    }
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

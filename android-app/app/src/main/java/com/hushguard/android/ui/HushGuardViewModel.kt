@@ -22,20 +22,24 @@ import com.hushguard.android.data.repository.HushGuardRepository
 import com.hushguard.android.service.MonitoringService
 import com.hushguard.android.service.LocationSharingService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 data class HushGuardUiState(
     val route: String = "splash",
     val busy: Boolean = false,
     val error: String? = null,
     val message: String? = null,
+    val verificationToken: String? = null,
     val user: UserDto? = null,
     val profile: ProfileDto? = null,
     val contacts: List<ContactDto> = emptyList(),
@@ -45,6 +49,9 @@ data class HushGuardUiState(
     val privacy: PrivacySettingsDto? = null,
     val notifications: List<Map<String, Any?>> = emptyList(),
     val activeShare: LocationSharingDto? = null,
+    val secretSosEnabled: Boolean = false,
+    val secretSosPhraseConfigured: Boolean = false,
+    val secretSosWordCount: Int = 0,
 )
 
 class HushGuardViewModel(application: Application) : AndroidViewModel(application) {
@@ -52,6 +59,8 @@ class HushGuardViewModel(application: Application) : AndroidViewModel(applicatio
     private val repository: HushGuardRepository get() = graph.repository
     private val mutableState = MutableStateFlow(HushGuardUiState())
     val state: StateFlow<HushGuardUiState> = mutableState.asStateFlow()
+    private val verificationTokensInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val verificationTokensAttempted = ConcurrentHashMap.newKeySet<String>()
 
     fun navigate(route: String) { mutableState.update { it.copy(route = route, error = null, message = null) } }
 
@@ -65,21 +74,72 @@ class HushGuardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun register(email: String, password: String, displayName: String) = request {
-        val user = repository.register(email, password, displayName)
+        val registration = repository.register(email, password, displayName)
+        val user = registration.user
         registerPushIfConfigured()
-        mutableState.update { it.copy(user = user, route = if (user.emailVerified) "home" else "verify", message = "Account created. Check your email for the verification link.") }
+        mutableState.update {
+            it.copy(
+                user = user,
+                route = if (user.emailVerified) "home" else "verify",
+                message = registration.verificationEmailMessage
+                    ?: if (registration.verificationEmailStatus == "sent") "Account created. A verification link was sent to your email."
+                    else "Account created. Email delivery is unavailable; you can resend the verification email later.",
+            )
+        }
     }
 
     fun login(email: String, password: String) = request {
         val user = repository.login(email, password)
         registerPushIfConfigured()
-        mutableState.update { it.copy(user = user, route = if (user.emailVerified) "home" else "verify", message = if (user.emailVerified) null else "Verify your email to finish setting up HushGuard.") }
+        val linkToken = mutableState.value.verificationToken
+        if (linkToken != null) {
+            runCatching {
+                repository.verifyEmail(linkToken)
+                repository.currentUser()
+            }.onSuccess { verifiedUser ->
+                mutableState.update { it.copy(user = verifiedUser, verificationToken = null, route = if (verifiedUser.emailVerified) "home" else "verify", message = "Email verified.") }
+            }.onFailure { error ->
+                mutableState.update { it.copy(user = user, route = "verify", error = friendlyMessage(error as? Exception ?: RuntimeException(error))) }
+            }
+        } else {
+            mutableState.update { it.copy(user = user, verificationToken = if (user.emailVerified) null else it.verificationToken, route = if (user.emailVerified) "home" else "verify", message = if (user.emailVerified) null else "Verify your email to finish setting up HushGuard.") }
+        }
     }
 
-    fun verifyEmail(token: String) = request {
-        val result = repository.verifyEmail(token)
+    fun verifyEmail(token: String) = submitVerification(token, allowRepeat = true)
+
+    fun verifyEmailFromLink(token: String) {
+        submitVerification(token, allowRepeat = false)
+    }
+
+    private fun submitVerification(token: String, allowRepeat: Boolean) {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) return
+        if (!allowRepeat && cleanToken in verificationTokensAttempted) return
+        if (!verificationTokensInFlight.add(cleanToken)) return
+        verificationTokensAttempted.add(cleanToken)
+        request {
+            try {
+                verifyEmailRequest(cleanToken)
+            } finally {
+                verificationTokensInFlight.remove(cleanToken)
+            }
+        }
+    }
+
+    private suspend fun verifyEmailRequest(cleanToken: String) {
+        mutableState.update {
+            it.copy(route = "verify", verificationToken = cleanToken, message = null)
+        }
+        if (!repository.isAuthenticated()) {
+            mutableState.update {
+                it.copy(message = "Sign in to the account that requested this email to finish verification.")
+            }
+            return
+        }
+        val result = repository.verifyEmail(cleanToken)
         val user = repository.currentUser()
-        mutableState.update { it.copy(user = user, route = if (result.verified) "home" else "verify", message = result.message) }
+        mutableState.update { it.copy(user = user, verificationToken = null, route = if (result.verified) "home" else "verify", message = result.message) }
     }
 
     fun resendVerification() = request {
@@ -225,6 +285,85 @@ class HushGuardViewModel(application: Application) : AndroidViewModel(applicatio
         repository.saveMonitoringPreference(false)
         MonitoringService.stop(getApplication())
         mutableState.update { it.copy(message = "Monitoring stopped.") }
+    }
+
+    fun loadProtectionSettings() {
+        viewModelScope.launch {
+            val settings = withContext(Dispatchers.IO) { repository.currentSecretSosSettings() }
+            mutableState.update {
+                it.copy(
+                    secretSosEnabled = settings.enabled,
+                    secretSosPhraseConfigured = settings.phraseConfigured,
+                    secretSosWordCount = settings.wordCount,
+                )
+            }
+        }
+    }
+
+    fun saveSecretSosPhrase(rawPhrase: String, onSaved: () -> Unit = {}) {
+        viewModelScope.launch {
+            mutableState.update { it.copy(error = null, message = null) }
+            val result = withContext(Dispatchers.IO) { repository.saveSecretSosPhrase(rawPhrase) }
+            if (!result.isValid) {
+                mutableState.update { it.copy(error = result.error) }
+                return@launch
+            }
+            val settings = withContext(Dispatchers.IO) { repository.currentSecretSosSettings() }
+            mutableState.update {
+                it.copy(
+                    secretSosEnabled = settings.enabled,
+                    secretSosPhraseConfigured = settings.phraseConfigured,
+                    secretSosWordCount = settings.wordCount,
+                    error = null,
+                    message = "Secret SOS phrase saved encrypted on this device (${settings.wordCount} words).",
+                )
+            }
+            onSaved()
+        }
+    }
+
+    fun setSecretSosEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            mutableState.update { it.copy(error = null, message = null) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    repository.setSecretSosEnabled(enabled)
+                    repository.currentSecretSosSettings()
+                }
+            }.onSuccess { settings ->
+                mutableState.update {
+                    it.copy(
+                        secretSosEnabled = settings.enabled,
+                        secretSosPhraseConfigured = settings.phraseConfigured,
+                        secretSosWordCount = settings.wordCount,
+                        message = if (settings.enabled) {
+                            "Secret SOS keyword detection enabled."
+                        } else {
+                            "Secret SOS keyword detection disabled."
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                mutableState.update {
+                    it.copy(error = err.message ?: "Could not update Secret SOS setting.")
+                }
+            }
+        }
+    }
+
+    fun clearSecretSosPhrase() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.clearSecretSosPhrase() }
+            mutableState.update {
+                it.copy(
+                    secretSosEnabled = false,
+                    secretSosPhraseConfigured = false,
+                    secretSosWordCount = 0,
+                    error = null,
+                    message = "Secret SOS phrase removed from this device.",
+                )
+            }
+        }
     }
 
     private suspend fun currentCoordinate(eventId: String?): CoordinateDto? {

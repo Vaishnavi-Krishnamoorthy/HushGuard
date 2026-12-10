@@ -45,6 +45,10 @@ class SecureStore(context: Context) {
         preferences.edit().remove(ACCESS_TOKEN).remove(REFRESH_TOKEN).remove(USER_ID).remove(USER_EMAIL).apply()
     }
 
+    fun clearSecretSos() {
+        preferences.edit().remove(SECRET_SOS_PHRASE).remove(SECRET_SOS_ENABLED).apply()
+    }
+
     fun databasePassphrase(): ByteArray {
         val existing = get(DATABASE_KEY)
         if (existing != null) return Base64.decode(existing, Base64.NO_WRAP)
@@ -72,6 +76,8 @@ class SecureStore(context: Context) {
         const val REFRESH_TOKEN = "refresh_token"
         const val USER_ID = "user_id"
         const val USER_EMAIL = "user_email"
+        const val SECRET_SOS_PHRASE = "secret_sos_phrase"
+        const val SECRET_SOS_ENABLED = "secret_sos_enabled"
         private const val DATABASE_KEY = "room_database_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
